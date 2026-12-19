@@ -1,0 +1,51 @@
+# Demo graph: the full building-block tour in one file.
+#   sequence  — deterministic spine, output threads into the next child
+#   react     — the model-driven leaf (tool-calling loop)
+#   switch    — routes on a deterministic condition over earlier state
+#   parallel  — bounded fan-out over tool nodes
+name: demo
+config:
+  greeting: hello
+root:
+  type: sequence
+  name: pipeline
+  children:
+    - type: tool
+      tool: current-time
+      name: now
+
+    - type: react
+      name: planner
+      config:
+        system: >-
+          You are a concise planning assistant. Use the available tools when
+          they help, then give a one-sentence final answer.
+        tools: [echo, current-time]
+        maxSteps: 4
+
+    - type: switch
+      name: gate
+      branches:
+        - when: "planner.ok == true"
+          node:
+            type: parallel
+            name: fanout
+            config:
+              maxConcurrency: 2
+            children:
+              - type: tool
+                tool: echo
+                name: branchA
+                config:
+                  text: "branch A"
+              - type: tool
+                tool: text-stats
+                name: branchB
+                config:
+                  text: "branch B measured text"
+      default:
+        type: tool
+        tool: echo
+        name: skipped
+        config:
+          text: "gate closed"

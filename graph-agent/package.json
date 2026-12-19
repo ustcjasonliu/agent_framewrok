@@ -1,0 +1,51 @@
+{
+  "name": "graph-agent",
+  "version": "0.1.0",
+  "description": "Building-block graph agent on the DeepSeek Harness framework: React/Switch/Sequence/Parallel/Tool nodes as classes, folder-scanned tool nodes, YAML-assembled graphs. Runs standalone (CLI) or as an out-of-tree dsh plugin reusing cordis + dsh-tools.",
+  "type": "module",
+  "license": "MIT",
+  "main": "lib/index.js",
+  "types": "lib/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./lib/index.d.ts",
+      "default": "./lib/index.js"
+    },
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "lib",
+    "cordis.patch.yml",
+    "src",
+    "tools",
+    "graphs",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "node --import tsx --test tests/*.test.ts",
+    "test:live": "RUN_LIVE=1 node --import tsx --test tests/live-omlx.test.ts",
+    "cli": "node --import tsx src/cli.ts",
+    "demo": "node --import tsx src/cli.ts run graphs/demo.yaml"
+  },
+  "dependencies": {
+    "@deepseek-ai/cordis": "4.2.1",
+    "@deepseek-ai/dsh-tools": "0.3.0-rc.4",
+    "@deepseek-ai/schemastery": "3.20.1",
+    "yaml": "^2.9.1"
+  },
+  "devDependencies": {
+    "@types/node": "^24",
+    "tsx": "^4.23.16",
+    "typescript": "^5.9.3"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}

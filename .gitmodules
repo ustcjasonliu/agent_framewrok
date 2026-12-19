@@ -1,0 +1,6 @@
+[submodule "third_party/claude-code"]
+	path = third_party/claude-code
+	url = git@github.com:ustcjasonliu/claude-code.git
+[submodule "third_party/deepseek-harness"]
+	path = third_party/deepseek-harness
+	url = git@github.com:ustcjasonliu/deepseek-harness.git

@@ -1,0 +1,141 @@
+/**
+ * The switch node: routes the flow by branch conditions. Two condition kinds
+ * live side by side — deterministic `when` (the tiny eval-free path language)
+ * and model-judged `whenLlm` (ask the LLM a yes/no question). That pairing is
+ * the crystallization seam in miniature: today's `whenLlm` judgment is
+ * tomorrow's `when` once the decision pattern stabilizes.
+ *
+ * @module graph-agent/nodes/switch
+ */
+
+import { evaluateCondition } from '../core/expr.ts'
+import { GraphNode } from '../core/node.ts'
+import type { NodeBuildOptions } from '../core/registry.ts'
+import { summarizeResult, throwIfAborted, type GraphContext, type NodeResult } from '../core/types.ts'
+import type { LLMMessage, LLMProvider } from '../llm/provider.ts'
+
+/** One resolved switch branch. */
+export interface SwitchBranch {
+  /** Deterministic condition source text. */
+  when?: string
+  /** Yes/no question answered by the LLM seam. */
+  whenLlm?: string
+  /** The node run when this branch matches. */
+  node: GraphNode
+}
+
+/**
+ * Conditional routing over pre-built branches.
+ */
+export class SwitchNode extends GraphNode {
+  /** Branches evaluated in order; first match wins. */
+  readonly branches: readonly SwitchBranch[]
+  /** Node run when no branch matches; absent → pass-through with `matched: null`. */
+  readonly fallback?: GraphNode
+
+  /**
+   * @param options - assembler options; every branch needs `when` or `whenLlm`.
+   * @throws Error when a branch carries neither condition kind.
+   */
+  constructor(options: NodeBuildOptions) {
+    super('switch', options.name)
+    this.branches = options.branches
+    this.fallback = options.fallback
+    for (const [index, branch] of options.branches.entries()) {
+      if (!branch.when && !branch.whenLlm) {
+        throw new Error(`switch "${options.name}" branch ${index} needs "when" or "whenLlm"`)
+      }
+    }
+  }
+
+  /**
+   * Evaluate branches in order and run the first match (or the fallback).
+   * @param input - the value flowing into the chosen branch node.
+   * @param ctx - the run context; conditions resolve against `ctx.state`/`ctx.input`.
+   * @returns the chosen branch's result, or a pass-through when nothing matched.
+   */
+  override async execute(input: unknown, ctx: GraphContext): Promise<NodeResult> {
+    for (const [index, branch] of this.branches.entries()) {
+      throwIfAborted(ctx)
+      let decision: { matched: boolean; reason?: string }
+      try {
+        decision = branch.when
+          ? evaluateCondition(branch.when, { state: ctx.state, input: ctx.input })
+          : await judgeWithLlm(ctx.llm, branch.whenLlm as string, input, ctx)
+      } catch (error) {
+        if ((error as { code?: string }).code === 'ABORTED') throw error
+        const message = error instanceof Error ? error.message : String(error)
+        return this.fail(`branch ${index} condition failed: ${message}`)
+      }
+      if (!decision.matched) {
+        if (decision.reason) ctx.log(`switch/${this.nodeName} branch ${index}: ${decision.reason}`)
+        continue
+      }
+      ctx.log(`switch/${this.nodeName} → branch ${index} (${branch.when ?? `llm: ${branch.whenLlm}`})`)
+      const result = await runBranch(branch.node, input, ctx)
+      ctx.state[branch.node.nodeName] = summarizeResult(result)
+      return this.pass({ matched: branch.node.nodeName, value: result.value })
+    }
+    if (this.fallback) {
+      ctx.log(`switch/${this.nodeName} → default`)
+      const result = await runBranch(this.fallback, input, ctx)
+      ctx.state[this.fallback.nodeName] = summarizeResult(result)
+      return this.pass({ matched: null, value: result.value, usedDefault: true })
+    }
+    ctx.log(`switch/${this.nodeName} → no branch matched`)
+    return this.pass({ matched: null, value: input })
+  }
+}
+
+/** Run a branch node, containing throws into failed results. */
+async function runBranch(node: GraphNode, input: unknown, ctx: GraphContext): Promise<NodeResult> {
+  try {
+    return await node.execute(input, ctx)
+  } catch (error) {
+    if ((error as { code?: string }).code === 'ABORTED') throw error
+    const message = error instanceof Error ? error.message : String(error)
+    return { ok: false, error: `threw: ${message}` }
+  }
+}
+
+/**
+ * Ask the LLM seam one yes/no question about the current flow.
+ * @param llm - the provider, when the run has one.
+ * @param prompt - the question; answered strictly yes/no.
+ * @param input - the value flowing through the switch, as context.
+ * @param ctx - the run context (cancellation).
+ * @returns matched plus a reason; a missing provider or unreadable answer
+ *   fails the branch decision loudly rather than guessing false.
+ */
+async function judgeWithLlm(
+  llm: LLMProvider | undefined,
+  prompt: string,
+  input: unknown,
+  ctx: GraphContext,
+): Promise<{ matched: boolean; reason?: string }> {
+  if (!llm) {
+    throw new Error('whenLlm branch requires an LLM provider in the run context')
+  }
+  const messages: LLMMessage[] = [
+    {
+      role: 'system',
+      content: 'You are a strict routing judge. Answer with exactly one word: yes or no.',
+    },
+    {
+      role: 'user',
+      content: `${prompt}\n\nCurrent input:\n${truncate(JSON.stringify(input ?? null), 2000)}`,
+    },
+  ]
+  const response = await llm.complete(messages, undefined, { signal: ctx.signal })
+  const answer = (response.content ?? '').trim().toLowerCase()
+  const matched = answer.startsWith('y')
+  return {
+    matched,
+    reason: matched ? undefined : `LLM judge answered "${answer || '(empty)'}"`,
+  }
+}
+
+/** Clamp text for prompt safety. */
+function truncate(text: string, max: number): string {
+  return text.length <= max ? text : `${text.slice(0, max)}…`
+}

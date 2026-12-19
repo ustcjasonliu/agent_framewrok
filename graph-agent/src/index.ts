@@ -1,0 +1,55 @@
+/**
+ * Package entry. Two audiences share it:
+ * - the dsh Loader, which imports the package root and expects the Cordis
+ *   function-plugin exports (`name` / `inject` / `Config` / `apply`);
+ * - programmatic users, who get the graph engine API (nodes, registry,
+ *   scanner, assembler, providers) from the same entry.
+ *
+ * @module graph-agent
+ */
+
+export { name, inject, Config, apply } from './plugin/cordis-plugin.ts'
+export type { Config as PluginConfig } from './plugin/cordis-plugin.ts'
+
+export { GraphNode } from './core/node.ts'
+export { NodeRegistry } from './core/registry.ts'
+export type { NodeBuildOptions, NodeFactory, RegistryEntry, ToolSchemaInfo } from './core/registry.ts'
+export { Graph, type GraphMeta, type GraphRunOptions, type GraphRunResult } from './core/graph.ts'
+export {
+  GraphAssembler,
+  assembleFromFile,
+  parseGraphSpec,
+  type GraphSpec,
+  type NodeSpec,
+} from './core/assembler.ts'
+export { scanToolFolder, toTypeName, type ScanReport, type ScanReportEntry } from './core/scanner.ts'
+export { evaluateCondition, resolvePath, type ConditionScope, type ConditionResult } from './core/expr.ts'
+export {
+  createGraphContext,
+  summarizeResult,
+  throwIfAborted,
+  type GraphContext,
+  type GraphContextOptions,
+  type NodeResult,
+  type StateRecord,
+} from './core/types.ts'
+
+export { registerBuiltinNodes, SequenceNode, ParallelNode, SwitchNode, ReactNode, ToolNode } from './nodes/index.ts'
+export { DEFAULT_MAX_CONCURRENCY } from './nodes/parallel.ts'
+export { DEFAULT_MAX_STEPS } from './nodes/react.ts'
+export type { ToolSchemaDeclaration } from './nodes/tool.ts'
+
+export {
+  createLLMProvider,
+  readOmlxApiKey,
+  MockProvider,
+  OpenAICompatibleProvider,
+  defaultMockScript,
+  type CreateProviderOptions,
+  type LLMMessage,
+  type LLMProvider,
+  type LLMResponse,
+  type LLMToolCall,
+  type LLMToolSpec,
+  type ProviderKind,
+} from './llm/index.ts'

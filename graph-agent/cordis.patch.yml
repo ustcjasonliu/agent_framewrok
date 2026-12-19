@@ -1,0 +1,10 @@
+# The graph-agent bundle patch: one insert row mounting the Cordis function
+# plugin. Relative dirs resolve against the installed package root.
+- insert:
+    - id: graph-agent
+      name: 'graph-agent'
+      config:
+        graphsDir: ./graphs
+        toolsDir: ./tools
+        defaultGraph: demo
+        llmProvider: auto
