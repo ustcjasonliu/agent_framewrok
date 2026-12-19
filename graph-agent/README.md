@@ -1,6 +1,8 @@
 # graph-agent
 
-搭积木式的本地 Node agent 框架：五类节点（react / switch / sequence / parallel / tool）全部封装成 class、统一实现 `execute(input, ctx)`；工具类丢进固定文件夹即被扫描成可寻址节点；YAML 把节点组装成一张大图。既可以脱离 dsh 独立跑（CLI），也作为 out-of-tree 插件挂进 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)，复用其 Cordis 容器与 `dsh-tools` 工具管线（第三方 npm 包形式）。
+搭积木式的本地 Node agent 框架：五类节点（react / switch / sequence / parallel / tool）全部封装成 class、统一实现 `execute(input, ctx)`；工具类丢进固定文件夹即被扫描成可寻址节点；YAML 把节点组装成一张大图。既可以脱离 dsh 独立跑（CLI / 编程 API），也作为 out-of-tree 插件挂进 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)，复用其 Cordis 容器与 `dsh-tools` 工具管线（第三方 npm 包形式）。
+
+在此之上还有一层**编排层（Orchestrator）**：一份 `business/<name>/orchestrator.yaml` 收敛扫描位置、入口节点与默认模型路由；节点定义按文件拆分、只负责编排（叶子 ToolNode 是代码，按名字直接引用，无需 YAML）；业务代码 `Orchestrator.fromBusinessConfig(name)` + `execute(name, input)` 两行拉起一次完整运行（含外部日志目录）。完整框架说明见 **[docs/framework.md](docs/framework.md)**。
 
 ```
 YAML 大图                 扫描文件夹
@@ -25,11 +27,13 @@ graphs/demo.yaml          tools/*.ts (class extends ToolNode)
 
 ```sh
 npm install
-npm test                      # 36 个离线测试（mock provider，无需任何 API key）
+npm test                      # 46 个离线测试（mock provider，无需任何 API key）
 npm run demo -- --llm mock    # 离线跑通 graphs/demo.yaml
 npm run demo -- --llm omlx    # 用本地 oMLX（Qwen4）真实运行
+npm run example:approval -- --company-index 0 --llm mock   # 跑通 loan_approval 业务配置
 npm run cli -- run graphs/demo.yaml "你的任务" --llm deepseek   # DeepSeek API（需 DEEPSEEK_API_KEY）
 npm run cli -- list-tools     # 查看扫描到的工具节点
+npm run cli -- list-businesses   # 查看可用业务配置
 npm run cli -- validate graphs/demo.yaml   # 只组装不执行，校验 YAML
 ```
 
@@ -94,6 +98,40 @@ root:
 
 **设计原则**（借鉴 DeepSeek Harness）：失败是值不是异常（`{ ok: false, error }` 逐层向上传染，工具错误变成模型可恢复的 error 消息）；注册即 effect（disposer 可逆）；取消贯穿（`AbortSignal` 在节点间隙检查）；确定性与不确定性显式分界——switch 的 `when` 与 `whenLlm` 并列，今天让模型判断的，稳定后就能改写成确定性条件（progressive crystallization）。
 
+## 业务编排层（Orchestrator）
+
+业务场景的推荐形态：一个业务一份配置，**YAML 只编排节点，叶子 ToolNode 是代码**：
+
+```
+business/loan_approval/
+  orchestrator.yaml    # toolsDir（可多个）/ nodesDir / entry / llm / config
+  nodes/               # 每个 YAML 定义一个编排节点（sequence/parallel/switch/react）
+  tools/               # ToolNode 类，按名字直接引用——永远不需要 YAML 包装
+```
+
+```ts
+import { Orchestrator } from 'graph-agent'
+
+const orchestrator = await Orchestrator.fromBusinessConfig('loan_approval', {
+  externalLogDir: outputDir,            // 每次运行写一个日志文件到这里
+})
+const result = await orchestrator.execute('loan_approval', {
+  data_file: '/abs/applications.json',
+  company_index: 0,
+  output_dir: '/abs/results',
+})
+// result: { ok, value, state, logs, runId, business, orchestratorFile, logFile }
+```
+
+引用行解析顺序：节点定义 → 扫描所得工具；支持 `{ ref, name?, config? }` 重命名与
+参数覆盖；环与重名在展开期报错。`examples/loan-approval/` 是完整可跑的示例
+（四条路由路径：approve / review×2 / reject），走读见 [docs/framework.md](docs/framework.md) 第 7 节。
+
+```sh
+npm run cli -- business-run loan_approval --llm mock \
+  --input '{"data_file":"...","company_index":0,"output_dir":"..."}'
+```
+
 ## 挂进 DeepSeek Harness（out-of-tree 插件）
 
 本包复用 dsh 框架为第三方依赖：`@deepseek-ai/cordis`（插件容器）、`@deepseek-ai/dsh-tools`（`defineTool` → run_graph/list_graphs 进入 dsh 的工具管线，审批/沙箱/日志全部免费获得）、`@deepseek-ai/schemastery`（Config schema）。`cordis.patch.yml` 声明 bundle 插入行。
@@ -115,19 +153,23 @@ dsh plugin --profile headless add link:/absolute/path/to/graph-agent
 ```
 src/core/       node.ts（基类）registry.ts（注册表）scanner.ts（文件夹扫描）
                 assembler.ts（YAML→节点树）graph.ts（运行入口）expr.ts（条件语言）types.ts
+                orchestrator.ts（编排层：业务配置加载/引用展开 + Orchestrator 类）
 src/nodes/      sequence / parallel / switch / react / tool（五个内置节点）
 src/llm/        provider.ts（seam）openai.ts（DeepSeek/oMLX/任意兼容端点）mock.ts（离线脚本）
 src/plugin/     cordis-plugin.ts（dsh 函数插件：name/inject/Config/apply）
-src/cli.ts      独立 CLI（run / validate / list-tools）
-tools/          固定扫描文件夹（示例：current-time / echo / text-stats）
-graphs/         YAML 图（demo.yaml 完整走一遍五类节点）
-tests/          36 个离线测试 + live-omlx 实测（RUN_LIVE=1）
+src/cli.ts      独立 CLI（run / validate / list-tools / list-businesses / business-run）
+tools/          共享工具文件夹（示例：current-time / echo / text-stats）
+graphs/         单文件 YAML 图（demo.yaml 完整走一遍五类节点）
+business/       业务配置（loan_approval：orchestrator.yaml + nodes/ + tools/）
+examples/       可运行示例（loan-approval：编程入口 + 样例数据）
+docs/           framework.md（完整框架说明）
+tests/          46 个离线测试 + live-omlx 实测（RUN_LIVE=1）
 cordis.patch.yml  dsh bundle 插入行
 ```
 
 ## 测试
 
 ```sh
-npm test            # 离线全量（core/nodes/assembler/e2e/plugin）
+npm test            # 离线全量（core/nodes/assembler/e2e/plugin/orchestrator）
 RUN_LIVE=1 npm run test:live   # 本地 oMLX Qwen4 实测（需 oMLX 运行）
 ```

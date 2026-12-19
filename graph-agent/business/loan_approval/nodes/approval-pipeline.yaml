@@ -1,0 +1,12 @@
+# Entry node: the deterministic spine of the approval run.
+# Children reference orchestration definitions (credit-analyst, evidence,
+# risk-gate) and scanned tool leaves (load-application, write-decision)
+# directly by name — tool leaves need no YAML of their own.
+name: approval-pipeline
+type: sequence
+children:
+  - load-application
+  - evidence
+  - credit-analyst
+  - risk-gate
+  - write-decision

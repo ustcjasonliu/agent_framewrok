@@ -1,0 +1,12 @@
+# The model-driven leaf: a bounded ReAct loop over the LLM seam. Deterministic
+# evidence (score + documents) is computed before this node; the analyst
+# reads it and produces an advisory assessment recorded in the blackboard.
+name: credit-analyst
+type: react
+config:
+  system: >-
+    You are a credit analyst assistant. You are given the risk evidence for a
+    loan application. Call risk-score if you need to double-check the score,
+    then finish with a one- or two-sentence assessment.
+  tools: [risk-score, echo]
+  maxSteps: 4

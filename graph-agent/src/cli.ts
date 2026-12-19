@@ -7,6 +7,8 @@
  *   node --import tsx src/cli.ts run <graph.yaml|name> [task] [options]
  *   node --import tsx src/cli.ts validate <graph.yaml>
  *   node --import tsx src/cli.ts list-tools
+ *   node --import tsx src/cli.ts list-businesses [--business-dir d]
+ *   node --import tsx src/cli.ts business-run <name> [--input <json>] [options]
  *
  * @module graph-agent/cli
  */
@@ -14,6 +16,7 @@
 import { readFileSync } from 'node:fs'
 import { isAbsolute, resolve } from 'node:path'
 import { assembleFromFile, GraphAssembler, parseGraphSpec } from './core/assembler.ts'
+import { listBusinesses, Orchestrator } from './core/orchestrator.ts'
 import { NodeRegistry } from './core/registry.ts'
 import { scanToolFolder } from './core/scanner.ts'
 import { createLLMProvider, type ProviderKind } from './llm/index.ts'
@@ -90,8 +93,58 @@ export async function main(argv: string[]): Promise<number> {
     return 0
   }
 
+  if (args.command === 'list-businesses') {
+    const dirFlag = stringFlag(args, 'business-dir')
+    const businesses = await listBusinesses(dirFlag ? resolve(dirFlag) : undefined)
+    console.log(JSON.stringify(businesses, null, 2))
+    return 0
+  }
+
+  if (args.command === 'business-run') {
+    const name = args.graph
+    if (!name) {
+      console.error(
+        'usage: cli.ts business-run <name> [--input <json>] [--llm kind] [--model m] ' +
+          '[--external-log-dir d] [--business-dir d] [--json]',
+      )
+      return 2
+    }
+    let input: unknown = {}
+    const inputRaw = stringFlag(args, 'input')
+    if (inputRaw !== undefined) {
+      try {
+        input = JSON.parse(inputRaw)
+      } catch {
+        console.error(`--input must be valid JSON (got "${inputRaw}")`)
+        return 2
+      }
+    }
+    const orchestrator = await Orchestrator.fromBusinessConfig(name, {
+      ...(stringFlag(args, 'business-dir') ? { businessDir: resolve(stringFlag(args, 'business-dir') as string) } : {}),
+      ...(stringFlag(args, 'external-log-dir')
+        ? { externalLogDir: resolve(stringFlag(args, 'external-log-dir') as string) }
+        : {}),
+      ...(stringFlag(args, 'llm') ? { llm: stringFlag(args, 'llm') as string } : {}),
+      ...(stringFlag(args, 'model') ? { model: stringFlag(args, 'model') as string } : {}),
+    })
+    const json = args.flags.has('json')
+    const result = await orchestrator.execute(name, input, {
+      ...(json ? {} : { log: (message: string) => console.error(`[log] ${message}`) }),
+    })
+    if (json) {
+      console.log(JSON.stringify(result, null, 2))
+    } else {
+      console.log(result.ok ? formatValue(result.value) : `FAILED: ${result.error}`)
+    }
+    return result.ok ? 0 : 1
+  }
+
   if (!args.graph) {
-    console.error('usage: cli.ts <run|validate> <graph.yaml|name> [task] [--llm kind] [--model m] [--json]')
+    console.error(
+      'usage: cli.ts <run|validate> <graph.yaml|name> [task] [--llm kind] [--model m] [--json]\n' +
+        '       cli.ts <list-tools|list-businesses> [--business-dir d]\n' +
+        '       cli.ts business-run <name> [--input <json>] [--llm kind] [--model m] [--external-log-dir d] [--json]',
+    )
     return 2
   }
   const file = resolveGraphFile(args.graph, graphsDir)
@@ -106,7 +159,9 @@ export async function main(argv: string[]): Promise<number> {
   }
 
   if (args.command !== 'run') {
-    console.error(`unknown command "${args.command}" (run | validate | list-tools)`)
+    console.error(
+      `unknown command "${args.command}" (run | validate | list-tools | list-businesses | business-run)`,
+    )
     return 2
   }
 

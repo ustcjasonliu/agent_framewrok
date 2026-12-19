@@ -20,6 +20,9 @@
     "src",
     "tools",
     "graphs",
+    "business",
+    "examples",
+    "docs",
     "README.md"
   ],
   "scripts": {
@@ -27,7 +30,8 @@
     "test": "node --import tsx --test tests/*.test.ts",
     "test:live": "RUN_LIVE=1 node --import tsx --test tests/live-omlx.test.ts",
     "cli": "node --import tsx src/cli.ts",
-    "demo": "node --import tsx src/cli.ts run graphs/demo.yaml"
+    "demo": "node --import tsx src/cli.ts run graphs/demo.yaml",
+    "example:approval": "node --import tsx examples/loan-approval/run-approval.ts"
   },
   "dependencies": {
     "@deepseek-ai/cordis": "4.2.1",

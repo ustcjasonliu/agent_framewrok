@@ -23,6 +23,27 @@ export {
   type NodeSpec,
 } from './core/assembler.ts'
 export { scanToolFolder, toTypeName, type ScanReport, type ScanReportEntry } from './core/scanner.ts'
+export {
+  Orchestrator,
+  loadOrchestrator,
+  buildFromDefinitions,
+  parseOrchestrator,
+  loadNodeDefinitions,
+  listBusinesses,
+  resolveBusinessFile,
+  PACKAGE_ROOT,
+  DEFAULT_BUSINESS_DIR,
+  BUSINESS_DIR_ENV,
+  type BusinessInfo,
+  type LoadedOrchestrator,
+  type NodeDefinition,
+  type NodeDefinitions,
+  type OrchestratorOptions,
+  type OrchestratorRunOptions,
+  type OrchestratorRunResult,
+  type OrchestratorSpec,
+  type RefRow,
+} from './core/orchestrator.ts'
 export { evaluateCondition, resolvePath, type ConditionScope, type ConditionResult } from './core/expr.ts'
 export {
   createGraphContext,

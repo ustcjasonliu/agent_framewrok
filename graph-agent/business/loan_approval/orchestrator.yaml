@@ -1,0 +1,17 @@
+# Business config for the loan-approval agent.
+#
+# Layout convention:
+#   orchestrator.yaml  — this file: scan roots, entry node, default LLM route
+#   nodes/             — one ORCHESTRATION node per YAML (sequence/parallel/switch/react)
+#   tools/             — ToolNode classes; referenced directly by name, never wrapped in YAML
+#
+# Reference rows in nodes/*.yaml resolve definitions first, then scanned tools.
+name: loan_approval
+toolsDir:
+  - ./tools            # business tools (load-application, risk-score, …)
+  - ../../tools        # shared demo tools (echo, current-time, text-stats)
+nodesDir: ./nodes
+entry: approval-pipeline
+llm: auto
+config:
+  output_filename: loan-approval

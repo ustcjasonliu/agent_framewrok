@@ -41,6 +41,8 @@ export interface GraphRunOptions {
   config?: Record<string, unknown>
   /** Sink for structured log lines; defaults to capture-into-result. */
   log?: (message: string) => void
+  /** Caller-supplied run id (correlates external logs); defaults to a fresh UUID. */
+  runId?: string
 }
 
 /**
@@ -68,7 +70,7 @@ export class Graph {
    * @returns the root result plus the final state and captured logs.
    */
   async run(input: unknown, options: GraphRunOptions = {}): Promise<GraphRunResult> {
-    const runId = randomUUID()
+    const runId = options.runId ?? randomUUID()
     const logs: string[] = []
     const ctx: GraphContext = createGraphContext({
       runId,

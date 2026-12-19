@@ -52,7 +52,10 @@ export class SwitchNode extends GraphNode {
    * Evaluate branches in order and run the first match (or the fallback).
    * @param input - the value flowing into the chosen branch node.
    * @param ctx - the run context; conditions resolve against `ctx.state`/`ctx.input`.
-   * @returns the chosen branch's result, or a pass-through when nothing matched.
+   * @returns `{ matched, executed, value }`: `matched` is the matched branch
+   *   node's name (null for the default or no match), `executed` is the node
+   *   that actually ran (null only when nothing did), `value` its output;
+   *   `usedDefault: true` marks the fallback path.
    */
   override async execute(input: unknown, ctx: GraphContext): Promise<NodeResult> {
     for (const [index, branch] of this.branches.entries()) {
@@ -74,16 +77,28 @@ export class SwitchNode extends GraphNode {
       ctx.log(`switch/${this.nodeName} → branch ${index} (${branch.when ?? `llm: ${branch.whenLlm}`})`)
       const result = await runBranch(branch.node, input, ctx)
       ctx.state[branch.node.nodeName] = summarizeResult(result)
-      return this.pass({ matched: branch.node.nodeName, value: result.value })
+      return this.pass({
+        matched: branch.node.nodeName,
+        executed: branch.node.nodeName,
+        value: result.value,
+      })
     }
     if (this.fallback) {
       ctx.log(`switch/${this.nodeName} → default`)
       const result = await runBranch(this.fallback, input, ctx)
       ctx.state[this.fallback.nodeName] = summarizeResult(result)
-      return this.pass({ matched: null, value: result.value, usedDefault: true })
+      // `matched` stays null (no condition fired); `executed` names the node
+      // that actually ran, so downstream aggregators can find its state
+      // record without hardcoding the default's name.
+      return this.pass({
+        matched: null,
+        executed: this.fallback.nodeName,
+        value: result.value,
+        usedDefault: true,
+      })
     }
     ctx.log(`switch/${this.nodeName} → no branch matched`)
-    return this.pass({ matched: null, value: input })
+    return this.pass({ matched: null, executed: null, value: input })
   }
 }
 

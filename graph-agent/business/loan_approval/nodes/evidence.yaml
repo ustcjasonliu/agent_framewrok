@@ -1,0 +1,11 @@
+# Bounded fan-out over the two evidence tools. Both children receive the
+# loaded application record (sequence threads it in); each records its
+# outcome under its own name in the state blackboard.
+name: evidence
+type: parallel
+config:
+  maxConcurrency: 2
+  failFast: true
+children:
+  - risk-score
+  - document-check

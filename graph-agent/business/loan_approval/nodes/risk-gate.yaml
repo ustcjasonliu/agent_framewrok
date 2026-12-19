@@ -1,0 +1,30 @@
+# Deterministic routing over the evidence blackboard. The stamp-decision tool
+# leaf is referenced three times with distinct instance names and per-use
+# config — one class, three decision stamps, no YAML wrappers.
+name: risk-gate
+type: switch
+branches:
+  - when: 'document-check.value.complete == false'
+    ref: stamp-decision
+    name: review-flow
+    config:
+      decision: review
+      label: 'Needs manual review — documents incomplete'
+  - when: 'risk-score.value.band == "high"'
+    ref: stamp-decision
+    name: reject-flow
+    config:
+      decision: reject
+      label: 'Rejected — high risk band'
+  - when: 'risk-score.value.band == "low"'
+    ref: stamp-decision
+    name: approve-flow
+    config:
+      decision: approve
+      label: 'Approved — low risk band'
+default:
+  ref: stamp-decision
+  name: review-default
+  config:
+    decision: review
+    label: 'Needs manual review — medium risk band'
