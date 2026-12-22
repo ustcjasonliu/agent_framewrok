@@ -8,12 +8,15 @@
  */
 
 import { randomUUID } from 'node:crypto'
+import { mkdir, mkdtemp } from 'node:fs/promises'
 import { join } from 'node:path'
+import { finishStep, startStep, type TraceEvent } from './trace.ts'
+import { sanitizeFolderName } from './trace-writer.ts'
 import type { GraphNode } from './node.ts'
 import {
   createGraphContext,
   summarizeResult,
-  type GraphContext,
+  type LlmCallRecord,
   type NodeExecutionRecord,
   type NodeResult,
 } from './types.ts'
@@ -41,6 +44,10 @@ export interface GraphRunResult extends NodeResult {
    * data-flow blackboard conditions and downstream nodes read.
    */
   trace: NodeExecutionRecord[]
+  /** Provider snapshots, linked to their owning node or decision by parentStepId. */
+  llmTrace: LlmCallRecord[]
+  /** All starts and ends in observation order, including routing and tool requests. */
+  events: TraceEvent[]
   /** Log lines captured during the run. */
   logs: string[]
   runId: string
@@ -56,6 +63,8 @@ export interface GraphRunOptions {
   llm?: LLMProvider
   tools?: NodeRegistry
   signal?: AbortSignal
+  /** Synchronous start/end notifications, also available on runs that throw. */
+  onTraceEvent?: (event: TraceEvent) => void
   /** Overrides merged over the graph YAML config. */
   config?: Record<string, unknown>
   /** Sink for structured log lines; defaults to capture-into-result. */
@@ -98,37 +107,58 @@ export class Graph {
   async run(input: unknown, options: GraphRunOptions = {}): Promise<GraphRunResult> {
     const runId = options.runId ?? randomUUID()
     const logs: string[] = []
-    // Per-run trace folder: node dumps land under <traceDir>/<runId>/ so
-    // repeated runs of the same graph never interleave.
-    const traceDir = options.traceDir !== undefined ? join(options.traceDir, runId) : undefined
-    const ctx: GraphContext = createGraphContext({
-      runId,
+    const log = (message: string) => {
+      logs.push(message)
+      options.log?.(message)
+    }
+    let traceDir: string | undefined
+    if (options.traceDir !== undefined) {
+      try {
+        traceDir = await reserveRunDirectory(options.traceDir, runId)
+      } catch (error) {
+        log(`trace: could not create run directory: ${String(error)}`)
+      }
+    }
+    const ctx = createGraphContext({
+      runId, input, log, traceDir,
       signal: options.signal,
-      input,
+      onTraceEvent: options.onTraceEvent,
       config: { ...(this.meta.config ?? {}), ...(options.config ?? {}) },
       llm: options.llm,
       tools: options.tools,
-      ...(traceDir !== undefined ? { traceDir } : {}),
-      log:
-        options.log ??
-        ((message: string) => {
-          logs.push(message)
-        }),
     })
-    // The root runs through _execute so its own context/input/output land in
-    // the trace; composite children are recorded by their parents' _execute.
-    const result = await this.root._execute(input, ctx)
-    // Composite nodes record their children; the runner records the root so
-    // every node in the tree — including a bare switch/react root — lands in
-    // the state blackboard under its own name.
-    ctx.state[this.root.nodeName] = summarizeResult(result)
-    return {
-      ...result,
-      state: ctx.state,
-      logs,
-      trace: ctx.trace ?? [],
-      runId,
-      ...(traceDir !== undefined ? { traceDir } : {}),
+    const run = startStep(ctx, {
+      kind: 'run', graph: this.meta.name ?? this.root.nodeName,
+      ...(this.meta.source ? { source: this.meta.source } : {}),
+    })
+    try {
+      const result = await this.root._execute(input, run)
+      ctx.state[this.root.nodeName] = summarizeResult(result)
+      finishStep(run, result)
+      return {
+        ...result, state: ctx.state, logs, runId,
+        trace: ctx.trace ?? [], llmTrace: ctx.llmTrace ?? [], events: run.journal.events,
+        ...(traceDir !== undefined ? { traceDir } : {}),
+      }
+    } catch (error) {
+      finishStep(run, { ok: false, error: error instanceof Error ? error.message : String(error) })
+      if (traceDir) log(`trace: ${traceDir}`)
+      throw error
+    } finally {
+      await run.journal.flush()
     }
+  }
+}
+
+/** A reused external correlation id must not merge two runs into a single history. */
+async function reserveRunDirectory(base: string, runId: string): Promise<string> {
+  await mkdir(base, { recursive: true })
+  const dir = join(base, sanitizeFolderName(runId))
+  try {
+    await mkdir(dir, { mode: 0o700 })
+    return dir
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
+    return mkdtemp(`${dir}-`)
   }
 }

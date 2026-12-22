@@ -54,6 +54,7 @@ export {
   throwIfAborted,
   type GraphContext,
   type GraphContextOptions,
+  type LlmCallRecord,
   type NodeExecutionRecord,
   type NodeResult,
   type StateRecord,
@@ -66,10 +67,15 @@ export {
   nodeTraceFolder,
   sanitizeFolderName,
   writeNodeTrace,
+  traceLlmCall,
+  type TraceLlmCallArgs,
   type NodeTraceMeta,
   type TraceJsonlLine,
 } from './core/trace-writer.ts'
-export { formatTraceSummary, type TraceSummaryOptions } from './core/trace-summary.ts'
+export {
+  RUN_EVENTS_FILE, type TraceEvent, type StepStart, type StepEnd, type StepDetail, type StepIdentity,
+} from './core/trace.ts'
+export { formatEventSummary, formatTraceSummary, type TraceSummaryOptions } from './core/trace-summary.ts'
 
 export {
   registerBuiltinNodes,

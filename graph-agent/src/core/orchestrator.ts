@@ -39,7 +39,7 @@ import { fileURLToPath } from 'node:url'
 import { parse as parseYaml } from 'yaml'
 import { GraphAssembler } from './assembler.ts'
 import type { NodeSpec } from './assembler.ts'
-import { Graph, type GraphMeta, type GraphRunResult } from './graph.ts'
+import { Graph, type GraphMeta, type GraphRunOptions, type GraphRunResult } from './graph.ts'
 import { NodeRegistry } from './registry.ts'
 import { scanToolFolder, toTypeName, type ScanReport } from './scanner.ts'
 import { registerBuiltinNodes } from '../nodes/index.ts'
@@ -371,7 +371,9 @@ export function buildFromDefinitions(
   // even when the YAML row omits `name:`.
   const expanded = expandSpec({ ...root.spec, name: root.name }, defs, registry, [root.name], new Set())
   const assembler = new GraphAssembler(registry)
-  return assembler.assemble({ ...meta, root: expanded })
+  const graph = assembler.assemble({ ...meta, root: expanded })
+  if (meta.source) graph.meta.source = meta.source
+  return graph
 }
 
 /** Everything {@link loadOrchestrator} produces. */
@@ -526,6 +528,8 @@ export interface OrchestratorRunOptions {
   config?: Record<string, unknown>
   /** Ready provider instance for this run only (e.g. a scripted MockProvider). */
   provider?: LLMProvider
+  /** Synchronous start/end notifications for this run. */
+  onTraceEvent?: GraphRunOptions['onTraceEvent']
   /** Extra log sink invoked alongside the captured/external logs. */
   log?: (message: string) => void
 }
@@ -697,18 +701,28 @@ export class Orchestrator {
       }
     }
 
-    const result = await this.graph.run(input, {
-      llm: provider,
-      tools: this.registry,
-      runId,
-      ...(runOptions.signal ? { signal: runOptions.signal } : {}),
-      ...(runOptions.config ? { config: runOptions.config } : {}),
-      ...(this.traceDir !== undefined ? { traceDir: this.traceDir } : {}),
-      log: sink,
-    })
-    append(`# finished: ${new Date().toISOString()}\n`)
-    append(`# status: ${result.ok ? 'ok' : `failed: ${result.error ?? 'unknown'}`}\n`)
-    await tail
+    let result: GraphRunResult
+    let status: string
+    try {
+      result = await this.graph.run(input, {
+        llm: provider,
+        tools: this.registry,
+        runId,
+        signal: runOptions.signal,
+        onTraceEvent: runOptions.onTraceEvent,
+        config: runOptions.config,
+        traceDir: this.traceDir,
+        log: sink,
+      })
+      if (result.traceDir) append(`# trace: ${result.traceDir}\n`)
+      status = result.ok ? 'ok' : `failed: ${result.error ?? 'unknown'}`
+    } catch (error) {
+      status = runOptions.signal?.aborted ? 'aborted' : `failed: ${String(error)}`
+      throw error
+    } finally {
+      append(`# finished: ${new Date().toISOString()}\n# status: ${status!}\n`)
+      await tail
+    }
 
     return {
       ...result,

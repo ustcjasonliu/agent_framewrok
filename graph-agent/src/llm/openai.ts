@@ -43,6 +43,10 @@ export class OpenAICompatibleProvider implements LLMProvider {
     this.name = options.name ?? 'openai-compatible'
   }
 
+  get model(): string {
+    return this.options.model ?? process.env.LLM_MODEL ?? 'deepseek-chat'
+  }
+
   /**
    * Send one conversation and return the assistant response.
    * @param messages - full conversation including system prompt.
@@ -59,7 +63,7 @@ export class OpenAICompatibleProvider implements LLMProvider {
     const baseUrl = (this.options.baseUrl ?? process.env.LLM_BASE_URL ?? 'https://api.deepseek.com/v1').replace(/\/$/, '')
     const apiKey =
       this.options.apiKey ?? process.env.LLM_API_KEY ?? process.env.DEEPSEEK_API_KEY ?? 'not-needed'
-    const model = options?.model ?? this.options.model ?? process.env.LLM_MODEL ?? 'deepseek-chat'
+    const model = options?.model ?? this.model
 
     const body: Record<string, unknown> = {
       model,

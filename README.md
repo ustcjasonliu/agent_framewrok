@@ -37,6 +37,8 @@ YAML 图语法、业务编排层（Orchestrator + business/ 配置）、LLM prov
 cd graph-agent
 npm install
 npm test                    # 离线测试（无需 API key）
-npm run demo -- --llm mock  # 离线跑通 demo 图
+npm run demo -- --llm mock --trace-dir ./output/traces  # 离线跑通 demo 并保存逐步追踪
 npm run example:approval -- --company-index 0 --llm mock   # 跑通 loan_approval 业务配置
 ```
+
+查看[逐步追踪说明](graph-agent/README.md#逐步追踪)，了解如何按步骤编号检查节点输入输出、模型请求、工具调用和分支选择。

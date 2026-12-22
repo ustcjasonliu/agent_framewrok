@@ -15,7 +15,10 @@
  * Run it:
  *   npm run example:approval -- --company-index 0 --llm mock
  *   npm run example:approval -- --company-index 2 --llm omlx
- *   npm run example:approval -- --company-index 0 --llm mock --trace-dir ./traces
+ *   npm run example:approval -- --company-index 0 --llm mock --trace-dir ./output/traces
+ *
+ * Artifacts (decision JSON + run log) default to `output/loan-approval/`
+ * under the graph-agent directory; override with `--output-dir`.
  *
  * With `--trace-dir`, every node invocation lands in
  * `<trace-dir>/<runId>/<node>_<timestamp>/{input,output,context,meta}.json`.
@@ -25,7 +28,7 @@
 import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { Orchestrator, type OrchestratorRunResult } from '../../src/core/orchestrator.ts'
-import { formatTraceSummary } from '../../src/core/trace-summary.ts'
+import { formatEventSummary } from '../../src/core/trace-summary.ts'
 
 const EXAMPLE_DIR = resolve(fileURLToPath(import.meta.url), '..')
 
@@ -69,6 +72,8 @@ function parseFlags(argv: string[]): Map<string, string> {
     if (next !== undefined && !next.startsWith('--')) {
       flags.set(key, next)
       i++
+    } else if (key === 'json') {
+      flags.set(key, 'true')
     }
   }
   return flags
@@ -83,7 +88,7 @@ export async function main(argv: string[]): Promise<number> {
   const flags = parseFlags(argv)
   const dataFile = flags.get('data-file') ?? resolve(EXAMPLE_DIR, 'sample-data.json')
   const companyIndex = Number(flags.get('company-index') ?? '0')
-  const outputDir = flags.get('output-dir') ?? resolve('output')
+  const outputDir = flags.get('output-dir') ?? resolve('output', 'loan-approval')
   const llm = flags.get('llm')
   const traceDir = flags.get('trace-dir')
 
@@ -105,11 +110,8 @@ export async function main(argv: string[]): Promise<number> {
   console.log(result.ok ? `decision: ${leaf?.decision ?? 'undetermined'}` : `FAILED: ${result.error}`)
   if (leaf?.path) console.log(`artifact: ${leaf.path}`)
   if (result.logFile) console.log(`log:      ${result.logFile}`)
-  if (result.traceDir) console.log(`trace:    ${result.traceDir}  (${result.trace.length} node invocations)`)
-  // Human-readable timeline: one line per invocation (status, duration,
-  // context keys, truncated input → output). Full fidelity lives in the
-  // trace folder / trace.jsonl.
-  const summary = formatTraceSummary(result.trace)
+  if (result.traceDir) console.log(`trace:    ${result.traceDir}`)
+  const summary = formatEventSummary(result.events)
   if (summary !== '') console.log(`\n${summary}`)
   return result.ok ? 0 : 1
 }

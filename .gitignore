@@ -3,3 +3,10 @@ lib/
 *.tsbuildinfo
 .env
 .DS_Store
+# Generated run artifacts — canonical layout lives under graph-agent/output/
+# (traces / loan-approval / bank-audit); root-level leftovers from ad-hoc runs
+# are ignored here as well.
+output/
+graph-agent/output/
+traces/
+traces-run.log

@@ -89,6 +89,10 @@ export abstract class ToolNode extends GraphNode {
     return mergeToolArgs(this.args, input)
   }
 
+  protected override traceInput(input: unknown): unknown {
+    return mergeToolArgs(this.args, input)
+  }
+
   /**
    * Run the tool. Expected failures return `{ ok: false, error }`; the
    * ReactNode turns that into an error tool-result message the model can

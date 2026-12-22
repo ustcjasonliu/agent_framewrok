@@ -3,4 +3,6 @@ lib/
 *.tsbuildinfo
 .env
 .DS_Store
+# All generated artifacts (traces, example outputs, run logs) go here.
 output/
+traces/

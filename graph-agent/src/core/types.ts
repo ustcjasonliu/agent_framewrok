@@ -6,8 +6,10 @@
  * @module graph-agent/core/types
  */
 
+import { randomUUID } from 'node:crypto'
+import { TraceJournal, type StepIdentity, type StepStart, type TraceEvent } from './trace.ts'
 import type { LLMProvider } from '../llm/provider.ts'
-import type { CompleteOptions, LLMMessage, LLMResponse, LLMToolSpec } from '../llm/provider.ts'
+import type { CompleteOptions, LLMMessage, LLMToolSpec } from '../llm/provider.ts'
 import type { NodeRegistry } from './registry.ts'
 
 /** Outcome of one node execution. Failures are values, not throws. */
@@ -27,7 +29,12 @@ export interface NodeResult {
  * going unrecorded. The trace is the execution timeline; the `ctx.state`
  * blackboard remains the data-flow channel conditions and downstream nodes read.
  */
-export interface NodeExecutionRecord {
+export interface NodeExecutionRecord extends StepIdentity {
+  /** Relative snapshot directory when traceDir was requested. */
+  folder?: string
+  finishedAt: string
+  /** Registry tool name, preserved when YAML gives the invocation a different name. */
+  toolName?: string
   /** Node kind discriminator (e.g. `sequence`, `react`, `tool`). */
   nodeType: string
   /** Node name — its identity key within the run. */
@@ -51,8 +58,6 @@ export interface NodeExecutionRecord {
    * it looked like at that moment.
    */
   context: Record<string, unknown>
-  /** The run this invocation belongs to — correlates trace, logs, and dumps. */
-  runId: string
   /** ISO instant the node was invoked (start of {@link GraphNode._execute}). */
   startedAt: string
   /** `finishedAt - startedAt` in milliseconds; recording point latency included. */
@@ -60,7 +65,10 @@ export interface NodeExecutionRecord {
 }
 
 /** One LLM call made inside a node, recorded by the trace helper. */
-export interface LlmCallRecord {
+export interface LlmCallRecord extends StepIdentity {
+  folder?: string
+  finishedAt: string
+  model?: string
   nodeType: string
   nodeName: string
   /** Call kind: `llm` (LLMNode), `react` (step), or `switch` (whenLlm judge). */
@@ -71,7 +79,6 @@ export interface LlmCallRecord {
   input: { messages: LLMMessage[]; tools?: LLMToolSpec[]; options?: Omit<CompleteOptions, 'signal'> }
   output: NodeResult
   context: Record<string, unknown>
-  runId: string
   startedAt: string
   durationMs: number
 }
@@ -94,7 +101,12 @@ export interface GraphContext {
    * {@link createGraphContext} always initializes it.
    */
   readonly trace?: NodeExecutionRecord[]
-  /** Per-call LLM records, in call order; populated only when a provider is used. */
+  /** Shared event history and the current invocation in this branch. */
+  readonly journal?: TraceJournal
+  readonly step?: StepStart
+  /** Optional synchronous observer of event copies. */
+  readonly onTraceEvent?: (event: TraceEvent) => void
+  /** Per-call LLM records, in completion order; populated only when a provider is used. */
   readonly llmTrace?: LlmCallRecord[]
   /**
    * Root folder for the per-node JSON trace dumps. When set, every recorded
@@ -123,6 +135,7 @@ export interface GraphContextOptions {
   config?: Record<string, unknown>
   llm?: LLMProvider
   tools?: NodeRegistry
+  onTraceEvent?: GraphContext['onTraceEvent']
   /** Base folder for per-node JSON trace dumps; see {@link GraphContext.traceDir}. */
   traceDir?: string
   log?: (message: string) => void
@@ -135,7 +148,9 @@ export interface GraphContextOptions {
  */
 export function createGraphContext(options: GraphContextOptions = {}): GraphContext {
   return {
-    runId: options.runId ?? `run-${Date.now().toString(36)}`,
+    runId: options.runId ?? randomUUID(),
+    journal: new TraceJournal(),
+    onTraceEvent: options.onTraceEvent,
     signal: options.signal,
     state: {},
     trace: [],

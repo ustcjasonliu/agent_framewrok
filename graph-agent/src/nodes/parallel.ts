@@ -88,7 +88,10 @@ export class ParallelNode extends GraphNode {
     }
     const workers: Promise<void>[] = []
     for (let i = 0; i < this.maxConcurrency; i++) workers.push(worker())
-    await Promise.all(workers)
+    // Close the parent trace only after all in-flight children have finished recording.
+    const settled = await Promise.allSettled(workers)
+    const rejected = settled.find((worker) => worker.status === 'rejected')
+    if (rejected) throw rejected.reason
 
     const failed = outcomes.find((outcome) => !outcome.ok)
     if (failed && this.failFast) {

@@ -94,17 +94,20 @@ export class LLMNode extends GraphNode {
         nodeType: this.nodeType, nodeName: this.nodeName, kind: 'llm', callIndex: 1,
         provider: ctx.llm, messages,
         options: {
-        ...(this.config.model ? { model: this.config.model } : {}),
-        ...(this.config.temperature !== undefined ? { temperature: this.config.temperature } : {}),
-        ...(this.config.maxTokens !== undefined ? { maxTokens: this.config.maxTokens } : {}),
-        signal: ctx.signal,
+          ...(this.config.model ? { model: this.config.model } : {}),
+          ...(this.config.temperature !== undefined ? { temperature: this.config.temperature } : {}),
+          ...(this.config.maxTokens !== undefined ? { maxTokens: this.config.maxTokens } : {}),
+          signal: ctx.signal,
         },
       })
     } catch (error) {
+      throwIfAborted(ctx)
+      if ((error as { code?: string })?.code === 'ABORTED') throw error
       const message = error instanceof Error ? error.message : String(error)
       return this.fail(`llm call failed: ${message}`)
     }
 
+    throwIfAborted(ctx)
     const content = response.content ?? ''
     if (!this.config.json) {
       return this.pass({ content } satisfies LLMResultValue)

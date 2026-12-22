@@ -68,7 +68,7 @@ Orchestrator          business/<name>/                NodeRegistry（type → fa
 
 ```sh
 npm install
-npm test                        # 46 个离线测试（mock provider，无需任何 API key）
+npm test                        # 离线测试（mock provider，无需任何 API key）
 npm run demo -- --llm mock      # 离线跑通 graphs/demo.yaml
 npm run demo -- --llm omlx      # 用本地 oMLX（Qwen4）真实运行
 npm run example:approval -- --company-index 0 --llm mock   # 跑通 loan_approval 业务配置
@@ -105,29 +105,70 @@ abstract execute(input: unknown, ctx: GraphContext): Promise<NodeResult>
 `this.fail(error)` 构造结果；预期失败**不要 throw**，返回 `{ ok: false, error }`。
 组合节点会把孩子的意外 throw 收容成失败结果，一个坏孩子不会炸掉整次运行。
 
-在 `execute` 之上，引擎实际通过基类的 `_execute(input, ctx)` 驱动每个节点：它把这次
-调用的**输入**、**输出**、以及**调用当时的共享上下文树快照**（`ctx.state` 的深拷贝）
-记成一条 `NodeExecutionRecord` 追加进运行轨迹 `ctx.trace`，然后委托给 `execute`；
-节点 throw 时先记一条失败再向上抛（组合节点照常收容）。子类永远不碰 `_execute`——
-只实现 `execute`，记录由基类统一完成。轨迹按**完成顺序**落账（孩子在父节点之前），
-随 `Graph.run` 结果的 `trace` 字段返回，是观测/调试通道；与状态黑板互补——黑板供
-`when` 条件与下游节点读取，轨迹不参与数据流。
+#### 追踪格式和异常处理
 
-**每节点 JSON 落盘**：运行携带 `traceDir` 时（`Graph.run` / `Orchestrator` 选项），
-每次调用还会落盘为一个以 **节点 id + 时间戳** 命名的文件夹：
+引擎通过 `_execute(input, ctx)` 调用节点。基类在执行前保存输入和共享黑板 `ctx.state` 的快照，
+在执行后保存结果。节点抛出异常时，基类先记录失败，再继续抛出。自定义组合节点应通过
+`child._execute(input, ctx)` 调用子节点，直接调用 `execute` 会跳过该节点的追踪。
+
+| 运行结果 | 记录内容 | 顺序 |
+|---|---|---|
+| `events` | 整次运行、节点、模型请求、工具请求、路由判断的起止事件 | `seq` 递增，体现并发交错 |
+| `trace` | 每次节点执行的输入、上下文、输出、起止时间和耗时 | 节点完成顺序 |
+| `llmTrace` | 模型调用的消息、工具声明、参数、响应或错误、上下文，提供方可用时还含模型名和用量 | 请求完成顺序 |
+
+每条事件用 `runId` 关联运行，用 `stepId` 配对同一次调用的 `start` 和 `end`，用
+`parentStepId` 找到调用者。只有根运行没有父步骤。并行任务共享黑板，每条分支独立传递父步骤。
+同名调用和同毫秒调用各自分配编号。结束事件含 `ok` 和 `durationMs`，失败时附带错误，
+取消时可见 `aborted`。步骤表中 `open` 表示还没有读到结束事件。
+
+- `node` 的 `nodeName` 代表实例名。工具引用还会保留注册名 `toolName`。
+  `ToolNode` 记录静态参数与运行输入合并后的对象，重名字段以运行输入为准。
+- `llm` 记录 `callKind`、`callIndex`、`provider`。ReAct 的 `tool-call` 使用同一父步骤和
+  `callIndex` 关联这轮请求，`toolCallId` 对应模型返回的调用编号。未知工具或参数错误也会记录，
+  即使模型随后恢复。实际执行的工具节点是 `tool-call` 的子步骤。
+- `decision` 记录实际检查的条件、目标、匹配结果和未命中原因。分支编号从 1 起算。
+  `whenLlm` 下有独立的模型调用。默认分支和无匹配直通分别记作 `default` 和 `none`。
+  条件计算成功时 `ok` 为真，是否命中看 `value.matched`。
+
+```ts
+const result = await graph.run(input, {
+  llm, tools,
+  traceDir: './output/traces',
+  onTraceEvent(event) {
+    if (event.phase === 'end' && !event.ok) {
+      console.error(event.runId, event.stepId, event.error)
+    }
+  },
+})
+```
+
+`onTraceEvent` 同步接收事件副本，根节点异常或取消导致调用抛出时也能观察到结束事件。
+内置模型节点统一通过 `traceLlmCall` 调用 provider。自定义节点可从包入口导入该函数记录内部请求。
+
+指定 `traceDir` 后，使用返回的 `result.traceDir` 定位实际目录。重复指定同一 `runId`
+时会为新目录添加后缀，避免两次运行混写。
 
 ```text
 <traceDir>/<runId>/
-  echo_2026-12-20T14-03-05-123Z/
-    input.json     ← 流进节点的输入
-    output.json    ← 节点的 { ok, value?, error? } 结果
-    context.json   ← 调用当时共享上下文树的深快照
-    meta.json      ← nodeType / nodeName / runId / startedAt / finishedAt / durationMs
+  events.jsonl                         全部事件，每行一条
+  trace.jsonl                          节点快照，seq 单独按节点完成顺序编号
+  <nodeName>_<timestamp>/              每次节点执行一个目录
+  <nodeName>_llm-<kind>-<index>_<timestamp>/
+    input.json                         节点输入或模型请求
+    context.json                       调用前的共享黑板快照
+    output.json                        { ok, value?, error? }
+    meta.json                          调用身份、父步骤、时间与耗时
 ```
 
-所有节点读写的是**同一棵** `ctx.state` 树；`context.json` 冻结的是该节点拿到控制权
-那一刻的样子（自己的结果落黑板之前），因此按时间戳顺序浏览文件夹即可复盘任意节点
-当时看到的黑板。落盘是尽力而为：目录不可写只会留一条 `trace:` 日志，不会拖垮运行。
+节点和模型目录内都使用上面四个 JSON 文件。开始事件的 `folder` 直接指向快照目录。
+写入按事件顺序排队，运行返回或抛出前等待写入完成。目录不可写时保留内存追踪并记录警告。
+进程被强制终止时，尚未写完的记录可能丢失。查看命令会提示并跳过最后一条未写完的 JSON，
+已损坏或缺少的快照会在详情中标为 `unreadable` 或 `missing`。
+
+**数据保留**　默认关闭磁盘追踪。快照和 `--json` 输出可能含有完整提示词、模型回复和业务数据，
+请限制访问并按需清理。模型连接配置中的 API key 和 `AbortSignal` 不作为调用参数保存，
+输入、输出和错误文本中自行携带的敏感信息不会自动脱敏。
 
 ### 3.2 结果信封：NodeResult
 
@@ -147,6 +188,8 @@ interface GraphContext {
   readonly signal?: AbortSignal     // 调用方取消信号
   readonly state: Record<string, unknown>  // 共享黑板（所有节点同一棵树）
   readonly trace?: NodeExecutionRecord[]   // 执行轨迹：每个节点 _execute 一条记录
+  readonly llmTrace?: LlmCallRecord[]     // 每次模型请求的快照
+  readonly step?: StepStart               // 本分支当前步骤
   readonly traceDir?: string        // 每节点 JSON 落盘的根目录；缺席=仅内存轨迹
   readonly input: unknown           // 本次运行的原始输入（payload）
   readonly config: Record<string, unknown> // 图级配置（YAML config + 运行覆盖）
@@ -401,7 +444,7 @@ kind 字符串在加载时即校验（写错立刻报错）；provider 实例在
 
 - `name` 必须等于加载时的业务名——防止误跑错图的守卫，不匹配直接 throw。
 - `input` 是交给图根节点的运行 payload（loan_approval 即 `{ data_file, company_index, output_dir }`）。
-- 图级失败** resolve 为 `{ ok: false, error }`**，不 throw；只有守卫违规、加载问题才 throw。
+- 预期的图级失败返回 `{ ok: false, error }`。取消和未被收容的异常会继续抛出。
 
 运行选项（OrchestratorRunOptions）：
 
@@ -410,12 +453,13 @@ kind 字符串在加载时即校验（写错立刻报错）；provider 实例在
 | `signal` | `AbortSignal`，贯穿节点间隙 |
 | `config` | 覆盖图级配置的键值 |
 | `provider` | 仅本次运行使用的 `LLMProvider` 实例（优先级最高） |
+| `onTraceEvent` | 按顺序接收每个步骤的开始和结束事件副本 |
 | `log` | 额外日志 sink（与捕获日志、外部日志文件并行） |
 
 ### 6.4 返回形状（OrchestratorRunResult）
 
 ```ts
-interface OrchestratorRunResult extends GraphRunResult {   // ok / value / error / state / trace / logs / runId / traceDir?
+interface OrchestratorRunResult extends GraphRunResult {   // ok / value / error / state / trace / llmTrace / events / logs / runId / traceDir?
   business: string          // 业务配置名
   orchestratorFile: string  // 图由哪个文件组装而来
   logFile?: string          // externalLogDir 启用时的本次日志文件路径
@@ -429,7 +473,7 @@ interface OrchestratorRunResult extends GraphRunResult {   // ok / value / error
 结果的 `traceDir` 字段即本次运行的落盘目录。
 
 **外部日志文件**：`<externalLogDir>/<business>-<runId>.log`，含头部（business/runId/
-orchestrator 路径/启动时间）、逐行 `[ISO 时间] 消息`、尾部 `# status: ok|failed`。
+orchestrator 路径/启动时间）、逐行 `[ISO 时间] 消息`、启用追踪时的运行目录和尾部 `# status: ok|failed|aborted`。
 日志写入逐行追加、失败收容——日志目录不可写永远不会拖垮一次本来正常的运行
 （会在 `logs` 里留一条说明）。
 
@@ -501,10 +545,10 @@ approval-pipeline（sequence）
 npm run example:approval -- --company-index 0 --llm mock     # 离线
 npm run example:approval -- --company-index 2 --llm omlx     # 本地真模型
 npm run cli -- business-run loan_approval --llm mock \
-  --input '{"data_file":"'"$PWD"'/examples/loan-approval/sample-data.json","company_index":0,"output_dir":"'"$PWD"'/output"}'
+  --input '{"data_file":"'"$PWD"'/examples/loan-approval/sample-data.json","company_index":0,"output_dir":"'"$PWD"'/output/loan-approval"}'
 ```
 
-产出（`output/` 下）：
+产出（`output/loan-approval/` 下，即示例默认的 `--output-dir`）：
 
 - `loan-approval-<index>.json` —— 决策工件：decision/label/record/risk/documents/analyst_notes/decided_at
 - `loan_approval-<runId>.log` —— 外部运行日志（externalLogDir = output_dir）
@@ -590,7 +634,8 @@ dsh plugin --profile headless add link:/absolute/path/to/graph-agent
 ```
 
 插件配置（`cordis.patch.yml` 的 `config` 行）：`graphsDir` / `toolsDir`（相对路径解析到
-包根）、`defaultGraph`、`llmProvider`、`model`。插件挂载的是引擎层的图；编排层
+包根）、`defaultGraph`、`llmProvider`、`model` 和可选的 `traceDir`。
+`run_graph` 返回 `stepCount`（含运行本身）和已启用的追踪目录。插件挂载的是引擎层的图；编排层
 （Orchestrator/业务配置）目前面向独立运行与编程调用，dsh 侧经 `run_graph` 走单文件图。
 
 ---
@@ -598,14 +643,18 @@ dsh plugin --profile headless add link:/absolute/path/to/graph-agent
 ## 11. CLI 参考
 
 ```sh
-npm run cli -- run <graph.yaml|name> [task] [--llm kind] [--model m] [--base-url u] [--api-key k] [--json]
+npm run cli -- run <graph.yaml|name> [task] [--llm kind] [--model m] [--base-url u] [--api-key k] [--trace-dir d] [--json]
+npm run cli -- trace <run-dir> [--step N] [--json]
 npm run cli -- validate <graph.yaml>
 npm run cli -- list-tools [--tools-dir d]
 npm run cli -- list-businesses [--business-dir d]
 npm run cli -- business-run <name> [--input <json>] [--llm kind] [--model m]
-                       [--external-log-dir d] [--business-dir d] [--json]
+                       [--external-log-dir d] [--business-dir d] [--trace-dir d] [--json]
 ```
 
+- `trace` 读取一次运行的目录，默认按开始顺序显示步骤，`--json` 打印原始事件数组。
+  `--step N` 输出指定步骤详情，包含父子关系以及可用的输入、上下文和输出。旧版目录仅有
+  `trace.jsonl` 时按节点完成顺序查看，`--step` 使用该文件的 `seq`。
 - `run` / `validate`：单文件图（`graphs/` 目录约定，`--graphs-dir` 可改）。
 - `business-run`：编排层入口，`--input` 是 JSON payload；`--external-log-dir` 启用外部日志。
 - 退出码：`0` 成功，`1` 图级失败（`ok: false`），`2` 用法/加载错误。
@@ -619,7 +668,7 @@ npm run cli -- business-run <name> [--input <json>] [--llm kind] [--model m]
 解析/定义加载/引用展开/环与重名/业务全路径/外部日志）。
 
 ```sh
-npm test                    # 46 个离线测试
+npm test                    # 离线测试
 RUN_LIVE=1 npm run test:live   # 本地 oMLX Qwen4 实测（需 oMLX 运行）
 ```
 
@@ -642,7 +691,7 @@ tools/             共享工具文件夹（示例：current-time / echo / text-s
 graphs/            单文件 YAML 图（demo.yaml 完整走一遍五类节点）
 business/          业务配置（loan_approval：orchestrator.yaml + nodes/ + tools/）
 examples/          可运行示例（loan-approval：编程入口 + 样例数据）
-tests/             46 个离线测试 + live-omlx 实测（RUN_LIVE=1）
+tests/             离线测试 + live-omlx 实测（RUN_LIVE=1）
 docs/              本文档（framework.md）
 cordis.patch.yml   dsh bundle 插入行
 ```

@@ -11,6 +11,7 @@
 import { evaluateCondition } from '../core/expr.ts'
 import { GraphNode } from '../core/node.ts'
 import type { NodeBuildOptions } from '../core/registry.ts'
+import { finishStep, startStep } from '../core/trace.ts'
 import { summarizeResult, throwIfAborted, type GraphContext, type NodeResult } from '../core/types.ts'
 import type { LLMMessage, LLMProvider } from '../llm/provider.ts'
 import { traceLlmCall } from '../core/trace-writer.ts'
@@ -61,16 +62,28 @@ export class SwitchNode extends GraphNode {
   override async execute(input: unknown, ctx: GraphContext): Promise<NodeResult> {
     for (const [index, branch] of this.branches.entries()) {
       throwIfAborted(ctx)
+      const evaluation = startStep(ctx, {
+        kind: 'decision',
+        nodeName: this.nodeName,
+        mode: branch.when ? 'when' : 'whenLlm',
+        branchIndex: index + 1,
+        condition: branch.when || branch.whenLlm,
+        target: branch.node.nodeName,
+      })
       let decision: { matched: boolean; reason?: string }
       try {
         decision = branch.when
           ? evaluateCondition(branch.when, { state: ctx.state, input: ctx.input })
-          : await judgeWithLlm(this, ctx.llm, branch.whenLlm as string, input, ctx, index + 1)
+          : await judgeWithLlm(this, ctx.llm, branch.whenLlm as string, input, evaluation, index + 1)
+        throwIfAborted(ctx)
       } catch (error) {
-        if ((error as { code?: string }).code === 'ABORTED') throw error
         const message = error instanceof Error ? error.message : String(error)
+        finishStep(evaluation, this.fail(message))
+        if ((error as { code?: string } | null)?.code === 'ABORTED') throw error
+        throwIfAborted(ctx)
         return this.fail(`branch ${index} condition failed: ${message}`)
       }
+      finishStep(evaluation, this.pass(decision))
       if (!decision.matched) {
         if (decision.reason) ctx.log(`switch/${this.nodeName} branch ${index}: ${decision.reason}`)
         continue
@@ -84,6 +97,13 @@ export class SwitchNode extends GraphNode {
         value: result.value,
       })
     }
+    const resolution = startStep(ctx, {
+      kind: 'decision',
+      nodeName: this.nodeName,
+      mode: this.fallback ? 'default' : 'none',
+      target: this.fallback?.nodeName ?? null,
+    })
+    finishStep(resolution, this.pass({ matched: !!this.fallback }))
     if (this.fallback) {
       ctx.log(`switch/${this.nodeName} → default`)
       const result = await runBranch(this.fallback, input, ctx)
@@ -108,7 +128,8 @@ async function runBranch(node: GraphNode, input: unknown, ctx: GraphContext): Pr
   try {
     return await node._execute(input, ctx)
   } catch (error) {
-    if ((error as { code?: string }).code === 'ABORTED') throw error
+    if ((error as { code?: string } | null)?.code === 'ABORTED') throw error
+    throwIfAborted(ctx)
     const message = error instanceof Error ? error.message : String(error)
     return { ok: false, error: `threw: ${message}` }
   }
@@ -150,10 +171,9 @@ async function judgeWithLlm(
   })
   const answer = (response.content ?? '').trim().toLowerCase()
   const matched = answer.startsWith('y')
-  return {
-    matched,
-    reason: matched ? undefined : `LLM judge answered "${answer || '(empty)'}"`,
-  }
+  return matched
+    ? { matched }
+    : { matched, reason: `LLM judge answered "${answer || '(empty)'}"` }
 }
 
 /** Clamp text for prompt safety. */

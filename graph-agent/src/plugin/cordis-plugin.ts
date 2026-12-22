@@ -42,6 +42,8 @@ export interface Config {
   llmProvider?: string
   /** Model route override for every run. */
   model?: string
+  /** Optional trace root relative to the package root. Empty disables disk traces. */
+  traceDir?: string
 }
 
 /** Schemastery config for Loader defaults. */
@@ -51,6 +53,7 @@ export const Config: z<Config> = z.object({
   defaultGraph: z.string().default('demo'),
   llmProvider: z.string().default('auto'),
   model: z.string().default(''),
+  traceDir: z.string().default(''),
 })
 
 /** Canonical text output shared by both tools. */
@@ -74,6 +77,7 @@ export function apply(ctx: Context, config: Config): void {
 
   const toolsDir = resolvePath(config.toolsDir ?? './tools')
   const graphsDir = resolvePath(config.graphsDir ?? './graphs')
+  const traceDir = config.traceDir ? resolvePath(config.traceDir) : undefined
   const providerKind = (config.llmProvider ?? 'auto') as ProviderKind
   const modelOverride = config.model && config.model !== '' ? config.model : undefined
 
@@ -122,11 +126,14 @@ export function apply(ctx: Context, config: Config): void {
           llm: provider,
           tools: registry,
           signal: exec.signal,
+          traceDir,
         })
         return JSON.stringify(
           {
             ok: result.ok,
             runId: result.runId,
+            stepCount: result.events.filter((event) => event.phase === 'start').length,
+            traceDir: result.traceDir,
             graph: graph.meta.name ?? file,
             ...(result.ok ? { value: result.value } : { error: result.error }),
             state: result.state,

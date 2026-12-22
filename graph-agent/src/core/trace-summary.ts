@@ -9,6 +9,7 @@
  * @module graph-agent/core/trace-summary
  */
 
+import type { StepEnd, StepStart, TraceEvent } from './trace.ts'
 import type { NodeExecutionRecord } from './types.ts'
 
 /** Options accepted by {@link formatTraceSummary}. */
@@ -77,4 +78,58 @@ function preview(value: unknown, max: number): string {
     text = String(value)
   }
   return previewText(text, max)
+}
+
+/** Steps in dispatch order. The parent column stays unambiguous across parallel workers. */
+export function formatEventSummary(events: readonly TraceEvent[], nodes: readonly NodeExecutionRecord[] = []): string {
+  if (!events.length) return ''
+  const ends = new Map<number, StepEnd>()
+  const snapshots = new Map(nodes.map((node) => [node.stepId, node]))
+  for (const event of events) {
+    if (event.phase === 'end') ends.set(event.stepId, event)
+  }
+  const starts = events.filter((event) => event.phase === 'start')
+  const lines = starts.map((step) => {
+    const end = ends.get(step.stepId)
+    const status = !end ? 'open' : end.aborted ? 'aborted' : end.ok ? 'ok' : 'failed'
+    const parent = step.parentStepId ? `#${step.parentStepId}` : '-'
+    const duration = end ? `${end.durationMs}ms` : '-'
+    const cols = [
+      `#${step.stepId}`.padEnd(6), parent.padEnd(7), status.padEnd(8), duration.padStart(8),
+    ]
+    let text = describeStep(step, end)
+    const node = snapshots.get(step.stepId)
+    if (node) {
+      text += `  in ${preview(node.input, 60)}`
+      if (node.output.ok) text += ` → ${preview(node.output.value, 60)}`
+    }
+    if (end?.error) text += `  ${previewText(end.error, 140)}`
+    return `${cols.join(' ')}  ${text}`
+  })
+  return [
+    `trace — run ${events[0].runId} — ${starts.length} steps (start order)`,
+    'step   parent  status       time  operation',
+    ...lines,
+  ].join('\n')
+}
+
+function describeStep(start: StepStart, end?: StepEnd): string {
+  switch (start.kind) {
+    case 'run': return `run/${start.graph}`
+    case 'node': {
+      const tool = start.toolName && start.toolName !== start.nodeName ? ` (${start.toolName})` : ''
+      return `${start.nodeType}/${start.nodeName}${tool}`
+    }
+    case 'llm':
+      return `llm/${start.nodeName} · ${start.callKind}[${start.callIndex}] · ${start.provider}${start.model ? '/' + start.model : ''}`
+    case 'tool-call':
+      return `tool-call/${start.toolName} · ${start.toolCallId} · react[${start.callIndex}]`
+    case 'decision': {
+      const decision = end?.value
+      const condition = start.condition ? ` ${previewText(start.condition, 90)}` : ''
+      const route = !decision ? '' : decision.matched ? ` → ${start.target}` : ' → no match'
+      const why = decision?.reason ? ` (${previewText(decision.reason, 100)})` : ''
+      return `decision/${start.nodeName} · ${start.mode}${condition}${route}${why}`
+    }
+  }
 }

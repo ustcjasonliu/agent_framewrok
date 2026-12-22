@@ -12,6 +12,7 @@
 
 import { GraphNode } from '../core/node.ts'
 import type { NodeBuildOptions } from '../core/registry.ts'
+import { finishStep, startStep } from '../core/trace.ts'
 import { throwIfAborted, type GraphContext, type NodeResult } from '../core/types.ts'
 import type { LLMMessage, LLMToolCall, LLMToolSpec } from '../llm/provider.ts'
 import { traceLlmCall } from '../core/trace-writer.ts'
@@ -100,16 +101,19 @@ export class ReactNode extends GraphNode {
           nodeType: this.nodeType, nodeName: this.nodeName, kind: 'react', callIndex: step,
           provider: llm, messages, tools: offered.length > 0 ? offered : undefined,
           options: {
-          ...(this.config.model ? { model: this.config.model } : {}),
-          ...(this.config.temperature !== undefined ? { temperature: this.config.temperature } : {}),
-          ...(this.config.maxTokens !== undefined ? { maxTokens: this.config.maxTokens } : {}),
-          signal: ctx.signal,
+            ...(this.config.model ? { model: this.config.model } : {}),
+            ...(this.config.temperature !== undefined ? { temperature: this.config.temperature } : {}),
+            ...(this.config.maxTokens !== undefined ? { maxTokens: this.config.maxTokens } : {}),
+            signal: ctx.signal,
           },
         })
       } catch (error) {
+        if ((error as { code?: string } | null)?.code === 'ABORTED') throw error
+        throwIfAborted(ctx)
         const message = error instanceof Error ? error.message : String(error)
         return this.fail(`llm call failed at step ${step}: ${message}`)
       }
+      throwIfAborted(ctx)
 
       const calls = response.toolCalls ?? []
       if (calls.length === 0) {
@@ -124,7 +128,23 @@ export class ReactNode extends GraphNode {
       })
       const trace: ReactStepTrace = { step, toolCalls: [] }
       for (const call of calls) {
-        const outcome = await this.runToolCall(call, ctx)
+        // Record the request before lookup and parsing, even when no node can run.
+        const request = startStep(ctx, {
+          kind: 'tool-call',
+          nodeName: this.nodeName,
+          callIndex: step,
+          toolCallId: call.id,
+          toolName: call.name,
+        })
+        let outcome
+        try {
+          throwIfAborted(ctx)
+          outcome = await this.runToolCall(call, request)
+        } catch (error) {
+          finishStep(request, this.fail(error instanceof Error ? error.message : String(error)))
+          throw error
+        }
+        finishStep(request, outcome)
         trace.toolCalls.push({
           id: call.id,
           name: call.name,
@@ -188,7 +208,8 @@ export class ReactNode extends GraphNode {
       const value = result.value
       return { ok: true, text: value === undefined ? '' : JSON.stringify(value) }
     } catch (error) {
-      if ((error as { code?: string }).code === 'ABORTED') throw error
+      if ((error as { code?: string } | null)?.code === 'ABORTED') throw error
+      throwIfAborted(ctx)
       const message = error instanceof Error ? error.message : String(error)
       return { ok: false, error: `tool threw: ${message}` }
     }

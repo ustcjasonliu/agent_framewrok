@@ -89,7 +89,9 @@ export class GraphAssembler {
           `graph-agent: unknown tool "${toolName}" (scanned types: ${this.registry.list().join(', ') || 'none'})`,
         )
       }
-      return entry.factory(emptyBuildOptions(spec))
+      const node = entry.factory(emptyBuildOptions(spec))
+      node.registeredTool = toolName
+      return node
     }
     const entry = this.registry.get(spec.type)
     if (!entry) {

@@ -120,10 +120,12 @@ root:
   // Each record carries the node's context (type + name), input, and output.
   const [first, second, pipeline] = result.trace
   assert.equal(first?.nodeType, 'tool')
-  assert.equal(first?.input, 'task') // the sequence threads its input into child one
+  assert.equal(first?.toolName, 'echo')
+  // Tool nodes record merged effective args: static YAML config + flow input.
+  assert.deepEqual(first?.input, { text: 'hello', input: 'task' })
   assert.deepEqual(first?.output, { ok: true, value: 'hello' })
   // Threading is visible in the trace: child two's input is child one's output.
-  assert.equal(second?.input, 'hello')
+  assert.deepEqual(second?.input, { text: 'world', input: 'hello' })
   assert.deepEqual(second?.output, { ok: true, value: 'world' })
   assert.equal(pipeline?.nodeType, 'sequence')
   assert.equal(pipeline?.input, 'task')
@@ -171,9 +173,9 @@ root:
   const pipelineFolder = folders.find((f) => f.startsWith('pipeline_')) as string
 
   // Input threading and outputs are visible file by file…
-  assert.equal(await readJson(firstFolder, 'input.json'), 'task')
+  assert.deepEqual(await readJson(firstFolder, 'input.json'), { text: 'hello', input: 'task' })
   assert.deepEqual(await readJson(firstFolder, 'output.json'), { ok: true, value: 'hello' })
-  assert.equal(await readJson(secondFolder, 'input.json'), 'hello')
+  assert.deepEqual(await readJson(secondFolder, 'input.json'), { text: 'world', input: 'hello' })
   assert.deepEqual(await readJson(secondFolder, 'output.json'), { ok: true, value: 'world' })
 
   // …and each node's context.json is the shared tree as it looked at that

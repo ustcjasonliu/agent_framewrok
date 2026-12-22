@@ -72,6 +72,8 @@ export interface CompleteOptions {
 export interface LLMProvider {
   /** Stable provider name for diagnostics and selection. */
   readonly name: string
+  /** Default model for diagnostics when a call has no model override. */
+  readonly model?: string
   /**
    * Send one conversation and return the assistant response.
    * @param messages - full conversation including system prompt.

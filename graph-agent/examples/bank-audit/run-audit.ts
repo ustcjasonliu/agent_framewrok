@@ -5,8 +5,12 @@
  *
  * Run it:
  *   npm run example:audit -- --customer-index 0 --llm mock    # offline, scripted verdicts
+ *   npm run example:audit -- --customer-index 0 --llm mock --trace-dir ./output/traces
  *   npm run example:audit -- --customer-index 2 --llm omlx    # local Qwen4 via oMLX
  *   npm run example:audit -- --customer-index 5 --llm deepseek
+ *
+ * Artifacts (report + verdict JSON + run log) default to `output/bank-audit/`
+ * under the graph-agent directory; override with `--output-dir`.
  *
  * Customer book: examples/bank-audit/sample-customers.xlsx (regenerate with
  * examples/bank-audit/generate-sample-data.ts).
@@ -21,6 +25,7 @@ import {
   type OrchestratorOptions,
   type OrchestratorRunResult,
 } from '../../src/core/orchestrator.ts'
+import { formatEventSummary } from '../../src/core/trace-summary.ts'
 import { MockProvider } from '../../src/llm/mock.ts'
 import type { LLMResponse } from '../../src/llm/provider.ts'
 
@@ -50,6 +55,7 @@ function auditMockResponses(): LLMResponse[] {
  * @param customerIndex - index of the customer to audit.
  * @param outputDir - where the report, verdict, and run log are written.
  * @param llm - optional provider kind (mock | deepseek | omlx | openai | auto).
+ * @param traceDir - optional root for per-run traces.
  * @returns the run result: `{ ok, value: { path, verdict }, state, logs, logFile, … }`.
  */
 export async function runAudit(
@@ -57,8 +63,10 @@ export async function runAudit(
   customerIndex: number,
   outputDir: string,
   llm?: string,
+  traceDir?: string,
 ): Promise<OrchestratorRunResult> {
   const options: OrchestratorOptions = { externalLogDir: outputDir }
+  if (traceDir) options.traceDir = resolve(traceDir)
   if (llm === 'mock') {
     options.llm = new MockProvider({ responses: auditMockResponses() })
   } else if (llm !== undefined) {
@@ -83,6 +91,8 @@ function parseFlags(argv: string[]): Map<string, string> {
     if (next !== undefined && !next.startsWith('--')) {
       flags.set(key, next)
       i++
+    } else if (key === 'json') {
+      flags.set(key, 'true')
     }
   }
   return flags
@@ -98,15 +108,16 @@ export async function main(argv: string[]): Promise<number> {
   const dataFile = flags.get('data-file') ?? resolve(EXAMPLE_DIR, 'sample-customers.xlsx')
   const rawIndex = flags.get('customer-index') ?? '0'
   const customerIndex = Number(rawIndex)
-  const outputDir = flags.get('output-dir') ?? resolve('output')
+  const outputDir = flags.get('output-dir') ?? resolve('output', 'bank-audit')
   const llm = flags.get('llm')
+  const traceDir = flags.get('trace-dir')
 
   if (!Number.isInteger(customerIndex) || customerIndex < 0) {
     console.error(`--customer-index must be a non-negative integer (got "${rawIndex}")`)
     return 2
   }
 
-  const result = await runAudit(dataFile, customerIndex, outputDir, llm)
+  const result = await runAudit(dataFile, customerIndex, outputDir, llm, traceDir)
   if (flags.has('json')) {
     console.log(JSON.stringify(result, null, 2))
     return result.ok ? 0 : 1
@@ -120,6 +131,9 @@ export async function main(argv: string[]): Promise<number> {
   if (leaf?.path?.report) console.log(`report:  ${leaf.path.report}`)
   if (leaf?.path?.verdict) console.log(`verdict: ${leaf.path.verdict}`)
   if (result.logFile) console.log(`log:     ${result.logFile}`)
+  if (result.traceDir) console.log(`trace:   ${result.traceDir}`)
+  const summary = formatEventSummary(result.events)
+  if (summary !== '') console.log(`\n${summary}`)
   return result.ok ? 0 : 1
 }
 

@@ -5,14 +5,15 @@
  *
  * Usage:
  *   node --import tsx src/cli.ts run <graph.yaml|name> [task] [options]
+ *   node --import tsx src/cli.ts trace <run-dir> [--step N] [--json]
  *   node --import tsx src/cli.ts validate <graph.yaml>
  *   node --import tsx src/cli.ts list-tools
  *   node --import tsx src/cli.ts list-businesses [--business-dir d]
  *   node --import tsx src/cli.ts business-run <name> [--input <json>] [options]
  *
  * `run` and `business-run` accept `--trace-dir <d>`: every node invocation is
- * dumped to `<d>/<runId>/` (per-node JSON folders plus the `trace.jsonl`
- * timeline), and a human-readable one-line-per-node summary is printed to
+ * dumped to `<d>/<runId>/` (per-node JSON folders plus the event and node
+ * timelines), and a human-readable one-line-per-step summary is printed to
  * stderr after the run result.
  *
  * @module graph-agent/cli
@@ -24,8 +25,10 @@ import { assembleFromFile, GraphAssembler, parseGraphSpec } from './core/assembl
 import { listBusinesses, Orchestrator } from './core/orchestrator.ts'
 import { NodeRegistry } from './core/registry.ts'
 import { scanToolFolder } from './core/scanner.ts'
-import { formatTraceSummary } from './core/trace-summary.ts'
-import type { NodeExecutionRecord } from './core/types.ts'
+import type { GraphRunResult } from './core/graph.ts'
+import { inspectTrace } from './core/trace-reader.ts'
+import { formatEventSummary } from './core/trace-summary.ts'
+import { traceJson } from './core/trace-writer.ts'
 import { createLLMProvider, type ProviderKind } from './llm/index.ts'
 import { registerBuiltinNodes } from './nodes/index.ts'
 
@@ -93,6 +96,26 @@ export async function main(argv: string[]): Promise<number> {
   const toolsDir = resolve(stringFlag(args, 'tools-dir') ?? './tools')
   const graphsDir = resolve(stringFlag(args, 'graphs-dir') ?? './graphs')
 
+  if (args.command === 'trace') {
+    const stepId = args.flags.has('step') ? Number(stringFlag(args, 'step')) : undefined
+    if (!args.graph || (stepId !== undefined && (!Number.isSafeInteger(stepId) || stepId < 1))) {
+      console.error('usage: cli.ts trace <run-dir> [--step N] [--json]')
+      return 2
+    }
+    try {
+      console.log(inspectTrace(resolve(args.graph), stepId, args.flags.has('json')))
+      return 0
+    } catch (error) {
+      console.error(error instanceof Error ? error.message : String(error))
+      return 1
+    }
+  }
+
+  if (args.flags.has('trace-dir') && !stringFlag(args, 'trace-dir')) {
+    console.error('--trace-dir requires a directory')
+    return 2
+  }
+
   if (args.command === 'list-tools') {
     const registry = await buildRegistry(toolsDir)
     const schemas = registry.toolSchemas()
@@ -140,10 +163,10 @@ export async function main(argv: string[]): Promise<number> {
       ...(json ? {} : { log: (message: string) => console.error(`[log] ${message}`) }),
     })
     if (json) {
-      console.log(JSON.stringify(result, null, 2))
+      console.log(traceJson(result))
     } else {
       console.log(result.ok ? formatValue(result.value) : `FAILED: ${result.error}`)
-      printTraceSummary(result.trace)
+      printTraceSummary(result)
     }
     return result.ok ? 0 : 1
   }
@@ -151,6 +174,7 @@ export async function main(argv: string[]): Promise<number> {
   if (!args.graph) {
     console.error(
       'usage: cli.ts <run|validate> <graph.yaml|name> [task] [--llm kind] [--model m] [--trace-dir d] [--json]\n' +
+        '       cli.ts trace <run-dir> [--step N] [--json]\n' +
         '       cli.ts <list-tools|list-businesses> [--business-dir d]\n' +
         '       cli.ts business-run <name> [--input <json>] [--llm kind] [--model m] [--external-log-dir d] [--trace-dir d] [--json]',
     )
@@ -169,7 +193,7 @@ export async function main(argv: string[]): Promise<number> {
 
   if (args.command !== 'run') {
     console.error(
-      `unknown command "${args.command}" (run | validate | list-tools | list-businesses | business-run)`,
+      `unknown command "${args.command}" (run | trace | validate | list-tools | list-businesses | business-run)`,
     )
     return 2
   }
@@ -190,17 +214,18 @@ export async function main(argv: string[]): Promise<number> {
     log: json ? undefined : (message) => console.error(`[log] ${message}`),
   })
   if (json) {
-    console.log(JSON.stringify(result, null, 2))
+    console.log(traceJson(result))
   } else {
     console.log(result.ok ? formatValue(result.value) : `FAILED: ${result.error}`)
-    printTraceSummary(result.trace)
+    printTraceSummary(result)
   }
   return result.ok ? 0 : 1
 }
 
 /** Print the human-readable trace timeline to stderr; empty traces print nothing. */
-function printTraceSummary(trace: NodeExecutionRecord[]): void {
-  const summary = formatTraceSummary(trace)
+function printTraceSummary(result: GraphRunResult): void {
+  if (result.traceDir) console.error(`trace directory: ${result.traceDir}`)
+  const summary = formatEventSummary(result.events, result.trace)
   if (summary !== '') console.error(summary)
 }
 
@@ -213,7 +238,7 @@ function stringFlag(args: CliArgs, key: string): string | undefined {
 /** Render a result value for humans. */
 function formatValue(value: unknown): string {
   if (typeof value === 'string') return value
-  return JSON.stringify(value, null, 2)
+  return traceJson(value)
 }
 
 const isDirectRun = process.argv[1] !== undefined && import.meta.url === new URL(`file://${process.argv[1]}`).href
