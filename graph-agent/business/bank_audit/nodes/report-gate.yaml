@@ -1,0 +1,10 @@
+# Route by the aggregated verdict: a clean pass gets a brief report;
+# review/fail get the full report (default branch). The write-report leaf
+# finds whichever report ran via the switch's `executed` field.
+name: report-gate
+type: switch
+branches:
+  - when: 'rule-verdict.value.verdict == "pass"'
+    ref: report-brief
+default:
+  ref: report-full

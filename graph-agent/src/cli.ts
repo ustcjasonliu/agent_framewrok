@@ -10,6 +10,11 @@
  *   node --import tsx src/cli.ts list-businesses [--business-dir d]
  *   node --import tsx src/cli.ts business-run <name> [--input <json>] [options]
  *
+ * `run` and `business-run` accept `--trace-dir <d>`: every node invocation is
+ * dumped to `<d>/<runId>/` (per-node JSON folders plus the `trace.jsonl`
+ * timeline), and a human-readable one-line-per-node summary is printed to
+ * stderr after the run result.
+ *
  * @module graph-agent/cli
  */
 
@@ -19,6 +24,8 @@ import { assembleFromFile, GraphAssembler, parseGraphSpec } from './core/assembl
 import { listBusinesses, Orchestrator } from './core/orchestrator.ts'
 import { NodeRegistry } from './core/registry.ts'
 import { scanToolFolder } from './core/scanner.ts'
+import { formatTraceSummary } from './core/trace-summary.ts'
+import type { NodeExecutionRecord } from './core/types.ts'
 import { createLLMProvider, type ProviderKind } from './llm/index.ts'
 import { registerBuiltinNodes } from './nodes/index.ts'
 
@@ -105,7 +112,7 @@ export async function main(argv: string[]): Promise<number> {
     if (!name) {
       console.error(
         'usage: cli.ts business-run <name> [--input <json>] [--llm kind] [--model m] ' +
-          '[--external-log-dir d] [--business-dir d] [--json]',
+          '[--external-log-dir d] [--trace-dir d] [--business-dir d] [--json]',
       )
       return 2
     }
@@ -124,6 +131,7 @@ export async function main(argv: string[]): Promise<number> {
       ...(stringFlag(args, 'external-log-dir')
         ? { externalLogDir: resolve(stringFlag(args, 'external-log-dir') as string) }
         : {}),
+      ...(stringFlag(args, 'trace-dir') ? { traceDir: resolve(stringFlag(args, 'trace-dir') as string) } : {}),
       ...(stringFlag(args, 'llm') ? { llm: stringFlag(args, 'llm') as string } : {}),
       ...(stringFlag(args, 'model') ? { model: stringFlag(args, 'model') as string } : {}),
     })
@@ -135,15 +143,16 @@ export async function main(argv: string[]): Promise<number> {
       console.log(JSON.stringify(result, null, 2))
     } else {
       console.log(result.ok ? formatValue(result.value) : `FAILED: ${result.error}`)
+      printTraceSummary(result.trace)
     }
     return result.ok ? 0 : 1
   }
 
   if (!args.graph) {
     console.error(
-      'usage: cli.ts <run|validate> <graph.yaml|name> [task] [--llm kind] [--model m] [--json]\n' +
+      'usage: cli.ts <run|validate> <graph.yaml|name> [task] [--llm kind] [--model m] [--trace-dir d] [--json]\n' +
         '       cli.ts <list-tools|list-businesses> [--business-dir d]\n' +
-        '       cli.ts business-run <name> [--input <json>] [--llm kind] [--model m] [--external-log-dir d] [--json]',
+        '       cli.ts business-run <name> [--input <json>] [--llm kind] [--model m] [--external-log-dir d] [--trace-dir d] [--json]',
     )
     return 2
   }
@@ -173,17 +182,26 @@ export async function main(argv: string[]): Promise<number> {
     ...(stringFlag(args, 'api-key') ? { apiKey: stringFlag(args, 'api-key') as string } : {}),
   })
   const json = args.flags.has('json')
+  const traceDir = stringFlag(args, 'trace-dir')
   const result = await graph.run(args.task ?? '', {
     llm: provider,
     tools: registry,
+    ...(traceDir ? { traceDir: resolve(traceDir) } : {}),
     log: json ? undefined : (message) => console.error(`[log] ${message}`),
   })
   if (json) {
     console.log(JSON.stringify(result, null, 2))
   } else {
     console.log(result.ok ? formatValue(result.value) : `FAILED: ${result.error}`)
+    printTraceSummary(result.trace)
   }
   return result.ok ? 0 : 1
+}
+
+/** Print the human-readable trace timeline to stderr; empty traces print nothing. */
+function printTraceSummary(trace: NodeExecutionRecord[]): void {
+  const summary = formatTraceSummary(trace)
+  if (summary !== '') console.error(summary)
 }
 
 /** Read one string flag. */

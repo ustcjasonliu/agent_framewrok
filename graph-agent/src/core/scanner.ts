@@ -1,10 +1,17 @@
 /**
  * The folder scanner: the "fixed folder" half of the building-block story.
- * Drop a class extending {@link ToolNode} (or any {@link GraphNode}) into the
- * tools folder and it becomes a addressable node type — no manifest, no
- * registration boilerplate. Each file is imported dynamically; every exported
- * GraphNode subclass is registered under its static `toolName` or its kebab
- * -cased filename.
+ * Drop any tool into the tools folder and it becomes an addressable node
+ * type — no manifest, no registration boilerplate. The engine contract is a
+ * single method, `execute(input, ctx) → { ok, value | error }`; extending
+ * {@link ToolNode} is optional sugar (static args, mergedArgs, pass/fail).
+ *
+ * Each file is imported dynamically. Every exported value implementing the
+ * contract is registered under its static `toolName` (classes) or its
+ * kebab-cased filename:
+ * - a class whose instances have `execute` — duck-typed, no inheritance
+ *   required; constructed with `(config, name)`
+ * - an object literal with an `execute` method — a stateless singleton tool
+ * - a {@link GraphNode} subclass (ToolNode or otherwise) — registered as-is
  *
  * @module graph-agent/core/scanner
  */
@@ -12,9 +19,10 @@
 import { readdir } from 'node:fs/promises'
 import { basename, join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { GRAPH_NODE_BRAND } from './node.ts'
-import type { GraphNode } from './node.ts'
-import type { NodeRegistry, ToolSchemaInfo } from './registry.ts'
+import { GRAPH_NODE_BRAND, GraphNode } from './node.ts'
+import type { GraphContext, NodeResult } from './types.ts'
+import type { ToolLike } from '../nodes/tool.ts'
+import type { NodeBuildOptions, NodeRegistry, ToolSchemaInfo } from './registry.ts'
 
 /** One scanned file's contribution (or failure). */
 export interface ScanReportEntry {
@@ -33,9 +41,68 @@ export interface ScanReport {
 
 /** The static surface a scanned tool class may declare. */
 interface ScannableToolClass {
-  new (...args: never[]): GraphNode
+  new (...args: never[]): unknown
   toolName?: string
   toolSchema?: { description: string; parameters: Record<string, unknown>; name?: string }
+  readonly prototype?: { execute?: unknown }
+}
+
+/** A stateless singleton tool: an object literal with an execute method. */
+interface ToolObject {
+  execute(input: unknown, ctx: GraphContext): Promise<NodeResult>
+}
+
+/** Anything the scanner registers: a class or an object implementing execute. */
+type ToolCandidate = ScannableToolClass | ToolObject
+
+/** The constructor convention class tools follow: optional (config, name). */
+type ToolConstructor = new (args?: Record<string, unknown>, name?: string) => unknown
+
+/**
+ * Adapts a duck-typed tool to the engine's GraphNode contract: nodeType
+ * `tool`, the resolved node name, delegated execution. ToolNode stays
+ * available as optional sugar — the engine only ever needs this one method.
+ */
+class ToolAdapter extends GraphNode {
+  private readonly tool: ToolLike
+
+  constructor(tool: ToolLike, name: string) {
+    super('tool', name)
+    this.tool = tool
+  }
+
+  override async execute(input: unknown, ctx: GraphContext): Promise<NodeResult> {
+    return this.tool.execute(input, ctx)
+  }
+}
+
+/** Detect an exported value that implements the execute contract. */
+function asToolCandidate(value: unknown): ToolCandidate | undefined {
+  if (typeof value === 'function') {
+    const cls = value as ScannableToolClass
+    // A GraphNode subclass (ToolNode or otherwise), or any class whose
+    // instances carry execute — inheritance from the engine is never required.
+    if (GRAPH_NODE_BRAND in cls) return cls
+    if (typeof cls.prototype?.execute === 'function') return cls
+    return undefined
+  }
+  if (typeof value === 'object' && value !== null) {
+    const obj = value as { execute?: unknown }
+    if (typeof obj.execute === 'function') return obj as ToolObject
+  }
+  return undefined
+}
+
+/** Build the node one registered tool type produces for an assembler row. */
+function buildToolNode(cls: ToolCandidate, options: NodeBuildOptions): GraphNode {
+  if (typeof cls === 'function') {
+    const instance: unknown = new (cls as unknown as ToolConstructor)(options.config, options.name)
+    if (GRAPH_NODE_BRAND in cls && typeof (instance as GraphNode).execute === 'function') {
+      return instance as GraphNode
+    }
+    return new ToolAdapter(instance as ToolLike, options.name)
+  }
+  return new ToolAdapter(cls, options.name)
 }
 
 /**
@@ -52,9 +119,10 @@ export function toTypeName(raw: string): string {
 }
 
 /**
- * Scan one folder and register every exported GraphNode subclass it finds.
- * Failures are contained per file: one broken tool never blocks the rest,
- * and each failure is reported in the {@link ScanReport}.
+ * Scan one folder and register every exported tool implementation it finds
+ * (any class or object with `execute`; GraphNode/ToolNode inheritance is
+ * optional). Failures are contained per file: one broken tool never blocks
+ * the rest, and each failure is reported in the {@link ScanReport}.
  * @param dir - the fixed tools folder (absolute, or resolved against cwd).
  * @param registry - the registry to register discovered types into.
  * @returns a report of what loaded and what failed.
@@ -80,24 +148,23 @@ export async function scanToolFolder(dir: string, registry: NodeRegistry): Promi
     try {
       const moduleUrl = pathToFileURL(join(abs, file)).href
       const mod = (await import(moduleUrl)) as Record<string, unknown>
-      const candidates: ScannableToolClass[] = []
+      const candidates: ToolCandidate[] = []
       for (const value of [mod.default, ...Object.values(mod)]) {
-        if (typeof value === 'function' && GRAPH_NODE_BRAND in value) {
-          const candidate = value as unknown as ScannableToolClass
-          if (!candidates.includes(candidate)) candidates.push(candidate)
-        }
+        const candidate = asToolCandidate(value)
+        if (candidate !== undefined && !candidates.includes(candidate)) candidates.push(candidate)
       }
       if (candidates.length === 0) {
-        entry.error = 'no GraphNode subclass exported'
+        entry.error = 'no tool exported (a class or object with execute())'
         continue
       }
       for (const cls of candidates) {
-        const type = cls.toolName ?? toTypeName(basename(file))
+        const statics = cls as ScannableToolClass
+        const type = statics.toolName ?? toTypeName(basename(file))
         if (registry.has(type)) {
           entry.error = `type "${type}" already registered`
           continue
         }
-        const schema = cls.toolSchema
+        const schema = statics.toolSchema
         const tool: ToolSchemaInfo | undefined = schema
           ? {
               name: schema.name ?? type,
@@ -105,14 +172,7 @@ export async function scanToolFolder(dir: string, registry: NodeRegistry): Promi
               parameters: schema.parameters ?? { type: 'object', properties: {} },
             }
           : undefined
-        registry.register(
-          type,
-          (options) => new (cls as unknown as new (args: Record<string, unknown>, name?: string) => GraphNode)(
-            options.config,
-            options.name,
-          ),
-          tool ? { tool } : undefined,
-        )
+        registry.register(type, (options) => buildToolNode(cls, options), tool ? { tool } : undefined)
         entry.types.push(type)
       }
     } catch (error) {

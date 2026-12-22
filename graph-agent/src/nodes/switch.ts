@@ -13,6 +13,7 @@ import { GraphNode } from '../core/node.ts'
 import type { NodeBuildOptions } from '../core/registry.ts'
 import { summarizeResult, throwIfAborted, type GraphContext, type NodeResult } from '../core/types.ts'
 import type { LLMMessage, LLMProvider } from '../llm/provider.ts'
+import { traceLlmCall } from '../core/trace-writer.ts'
 
 /** One resolved switch branch. */
 export interface SwitchBranch {
@@ -64,7 +65,7 @@ export class SwitchNode extends GraphNode {
       try {
         decision = branch.when
           ? evaluateCondition(branch.when, { state: ctx.state, input: ctx.input })
-          : await judgeWithLlm(ctx.llm, branch.whenLlm as string, input, ctx)
+          : await judgeWithLlm(this, ctx.llm, branch.whenLlm as string, input, ctx, index + 1)
       } catch (error) {
         if ((error as { code?: string }).code === 'ABORTED') throw error
         const message = error instanceof Error ? error.message : String(error)
@@ -105,7 +106,7 @@ export class SwitchNode extends GraphNode {
 /** Run a branch node, containing throws into failed results. */
 async function runBranch(node: GraphNode, input: unknown, ctx: GraphContext): Promise<NodeResult> {
   try {
-    return await node.execute(input, ctx)
+    return await node._execute(input, ctx)
   } catch (error) {
     if ((error as { code?: string }).code === 'ABORTED') throw error
     const message = error instanceof Error ? error.message : String(error)
@@ -123,10 +124,12 @@ async function runBranch(node: GraphNode, input: unknown, ctx: GraphContext): Pr
  *   fails the branch decision loudly rather than guessing false.
  */
 async function judgeWithLlm(
+  node: GraphNode,
   llm: LLMProvider | undefined,
   prompt: string,
   input: unknown,
   ctx: GraphContext,
+  callIndex: number,
 ): Promise<{ matched: boolean; reason?: string }> {
   if (!llm) {
     throw new Error('whenLlm branch requires an LLM provider in the run context')
@@ -141,7 +144,10 @@ async function judgeWithLlm(
       content: `${prompt}\n\nCurrent input:\n${truncate(JSON.stringify(input ?? null), 2000)}`,
     },
   ]
-  const response = await llm.complete(messages, undefined, { signal: ctx.signal })
+  const response = await traceLlmCall(ctx, {
+    nodeType: node.nodeType, nodeName: node.nodeName, kind: 'switch', callIndex,
+    provider: llm, messages, options: { signal: ctx.signal },
+  })
   const answer = (response.content ?? '').trim().toLowerCase()
   const matched = answer.startsWith('y')
   return {

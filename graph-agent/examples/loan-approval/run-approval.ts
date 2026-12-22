@@ -15,13 +15,17 @@
  * Run it:
  *   npm run example:approval -- --company-index 0 --llm mock
  *   npm run example:approval -- --company-index 2 --llm omlx
+ *   npm run example:approval -- --company-index 0 --llm mock --trace-dir ./traces
  *
+ * With `--trace-dir`, every node invocation lands in
+ * `<trace-dir>/<runId>/<node>_<timestamp>/{input,output,context,meta}.json`.
  * @module graph-agent/examples/loan-approval/run-approval
  */
 
 import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { Orchestrator, type OrchestratorRunResult } from '../../src/core/orchestrator.ts'
+import { formatTraceSummary } from '../../src/core/trace-summary.ts'
 
 const EXAMPLE_DIR = resolve(fileURLToPath(import.meta.url), '..')
 
@@ -31,17 +35,21 @@ const EXAMPLE_DIR = resolve(fileURLToPath(import.meta.url), '..')
  * @param companyIndex - index of the record to process.
  * @param outputDir - where the decision artifact and run log are written.
  * @param llm - optional provider kind override (mock | deepseek | omlx | openai | auto).
- * @returns the run result: `{ ok, value: { path, decision, artifact }, state, logs, logFile, … }`.
+ * @param traceDir - optional root for per-node JSON trace dumps
+ * (`<traceDir>/<runId>/<node>_<timestamp>/{input,output,context,meta}.json`).
+ * @returns the run result: `{ ok, value: { path, decision, artifact }, state, trace, logs, logFile, traceDir?, … }`.
  */
 export async function runApproval(
   dataFile: string,
   companyIndex: number,
   outputDir: string,
   llm?: string,
+  traceDir?: string,
 ): Promise<OrchestratorRunResult> {
   const orchestrator = await Orchestrator.fromBusinessConfig('loan_approval', {
     externalLogDir: outputDir,
     ...(llm ? { llm } : {}),
+    ...(traceDir ? { traceDir: resolve(traceDir) } : {}),
   })
   return await orchestrator.execute('loan_approval', {
     data_file: resolve(dataFile),
@@ -77,13 +85,14 @@ export async function main(argv: string[]): Promise<number> {
   const companyIndex = Number(flags.get('company-index') ?? '0')
   const outputDir = flags.get('output-dir') ?? resolve('output')
   const llm = flags.get('llm')
+  const traceDir = flags.get('trace-dir')
 
   if (!Number.isInteger(companyIndex) || companyIndex < 0) {
     console.error(`--company-index must be a non-negative integer (got "${flags.get('company-index')}")`)
     return 2
   }
 
-  const result = await runApproval(dataFile, companyIndex, outputDir, llm)
+  const result = await runApproval(dataFile, companyIndex, outputDir, llm, traceDir)
   if (flags.has('json')) {
     console.log(JSON.stringify(result, null, 2))
     return result.ok ? 0 : 1
@@ -96,6 +105,12 @@ export async function main(argv: string[]): Promise<number> {
   console.log(result.ok ? `decision: ${leaf?.decision ?? 'undetermined'}` : `FAILED: ${result.error}`)
   if (leaf?.path) console.log(`artifact: ${leaf.path}`)
   if (result.logFile) console.log(`log:      ${result.logFile}`)
+  if (result.traceDir) console.log(`trace:    ${result.traceDir}  (${result.trace.length} node invocations)`)
+  // Human-readable timeline: one line per invocation (status, duration,
+  // context keys, truncated input → output). Full fidelity lives in the
+  // trace folder / trace.jsonl.
+  const summary = formatTraceSummary(result.trace)
+  if (summary !== '') console.log(`\n${summary}`)
   return result.ok ? 0 : 1
 }
 

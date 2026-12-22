@@ -10,6 +10,10 @@ import { test } from 'node:test'
 import { GraphNode } from '../src/core/node.ts'
 import { createGraphContext, type GraphContext } from '../src/core/types.ts'
 import { MockProvider } from '../src/llm/mock.ts'
+import { mkdtemp, readdir, readFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { LLMNode } from '../src/nodes/llm.ts'
 import { ParallelNode } from '../src/nodes/parallel.ts'
 import { ReactNode } from '../src/nodes/react.ts'
 import { SequenceNode } from '../src/nodes/sequence.ts'
@@ -299,3 +303,26 @@ class EchoTextTool extends ToolNode {
     return { ok: true, value: typeof args.text === 'string' ? args.text : '' }
   }
 }
+
+test('llm: every call writes context/input/output/meta folder under traceDir', async () => {
+  const traceDir = await mkdtemp(join(tmpdir(), 'graph-agent-llm-trace-'))
+  const llm = new MockProvider({ responses: [{ content: '{"ok": true}' }] })
+  const node = new LLMNode({ config: { prompt: 'judge {input}', json: true }, children: [], branches: [], name: 'judge1' })
+  const ctx = createGraphContext({ input: 'payload', llm, traceDir })
+  const result = await node._execute('payload', ctx)
+  assert.equal(result.ok, true)
+  assert.equal(ctx.llmTrace?.length, 1)
+  assert.equal(ctx.llmTrace?.[0]?.kind, 'llm')
+  const folders = (await readdir(traceDir)).filter((f) => f.startsWith('judge1_llm-llm-1_'))
+  assert.equal(folders.length, 1)
+  const folder = join(traceDir, folders[0] as string)
+  assert.deepEqual((await readdir(folder)).sort(), ['context.json', 'input.json', 'meta.json', 'output.json'])
+  const input = JSON.parse(await readFile(join(folder, 'input.json'), 'utf8')) as { messages: { content: string }[] }
+  assert.equal(input.messages[0]?.content, 'judge payload')
+  const output = JSON.parse(await readFile(join(folder, 'output.json'), 'utf8')) as { ok: boolean; value: { content: string } }
+  assert.equal(output.ok, true)
+  assert.equal(output.value.content, '{"ok": true}')
+  assert.deepEqual(JSON.parse(await readFile(join(folder, 'context.json'), 'utf8')), {})
+  const meta = JSON.parse(await readFile(join(folder, 'meta.json'), 'utf8')) as { kind: string; provider: string }
+  assert.deepEqual([meta.kind, meta.provider], ['llm', 'mock'])
+})

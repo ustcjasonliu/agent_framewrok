@@ -6,6 +6,7 @@
  */
 
 import type { NodeRegistry } from '../core/registry.ts'
+import { LLMNode } from './llm.ts'
 import { ParallelNode } from './parallel.ts'
 import { ReactNode } from './react.ts'
 import { SequenceNode } from './sequence.ts'
@@ -23,12 +24,15 @@ export function registerBuiltinNodes(registry: NodeRegistry): Array<() => void> 
     registry.register('parallel', (options) => new ParallelNode(options)),
     registry.register('switch', (options) => new SwitchNode(options)),
     registry.register('react', (options) => new ReactNode(options)),
+    registry.register('llm', (options) => new LLMNode(options)),
   ]
 }
 
+export { LLMNode, parseJsonObject } from './llm.ts'
+export type { LLMConfig, LLMResultValue } from './llm.ts'
 export { ParallelNode } from './parallel.ts'
 export { ReactNode, DEFAULT_MAX_STEPS } from './react.ts'
 export { SequenceNode } from './sequence.ts'
 export { SwitchNode } from './switch.ts'
-export { ToolNode } from './tool.ts'
-export type { ToolSchemaDeclaration } from './tool.ts'
+export { ToolNode, mergeToolArgs } from './tool.ts'
+export type { ToolLike, ToolSchemaDeclaration } from './tool.ts'

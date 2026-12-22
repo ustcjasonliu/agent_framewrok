@@ -105,6 +105,30 @@ abstract execute(input: unknown, ctx: GraphContext): Promise<NodeResult>
 `this.fail(error)` 构造结果；预期失败**不要 throw**，返回 `{ ok: false, error }`。
 组合节点会把孩子的意外 throw 收容成失败结果，一个坏孩子不会炸掉整次运行。
 
+在 `execute` 之上，引擎实际通过基类的 `_execute(input, ctx)` 驱动每个节点：它把这次
+调用的**输入**、**输出**、以及**调用当时的共享上下文树快照**（`ctx.state` 的深拷贝）
+记成一条 `NodeExecutionRecord` 追加进运行轨迹 `ctx.trace`，然后委托给 `execute`；
+节点 throw 时先记一条失败再向上抛（组合节点照常收容）。子类永远不碰 `_execute`——
+只实现 `execute`，记录由基类统一完成。轨迹按**完成顺序**落账（孩子在父节点之前），
+随 `Graph.run` 结果的 `trace` 字段返回，是观测/调试通道；与状态黑板互补——黑板供
+`when` 条件与下游节点读取，轨迹不参与数据流。
+
+**每节点 JSON 落盘**：运行携带 `traceDir` 时（`Graph.run` / `Orchestrator` 选项），
+每次调用还会落盘为一个以 **节点 id + 时间戳** 命名的文件夹：
+
+```text
+<traceDir>/<runId>/
+  echo_2026-12-20T14-03-05-123Z/
+    input.json     ← 流进节点的输入
+    output.json    ← 节点的 { ok, value?, error? } 结果
+    context.json   ← 调用当时共享上下文树的深快照
+    meta.json      ← nodeType / nodeName / runId / startedAt / finishedAt / durationMs
+```
+
+所有节点读写的是**同一棵** `ctx.state` 树；`context.json` 冻结的是该节点拿到控制权
+那一刻的样子（自己的结果落黑板之前），因此按时间戳顺序浏览文件夹即可复盘任意节点
+当时看到的黑板。落盘是尽力而为：目录不可写只会留一条 `trace:` 日志，不会拖垮运行。
+
 ### 3.2 结果信封：NodeResult
 
 ```ts
@@ -121,7 +145,9 @@ interface NodeResult {
 interface GraphContext {
   readonly runId: string            // 本次运行的唯一 id，日志关联用
   readonly signal?: AbortSignal     // 调用方取消信号
-  readonly state: Record<string, unknown>  // 共享黑板
+  readonly state: Record<string, unknown>  // 共享黑板（所有节点同一棵树）
+  readonly trace?: NodeExecutionRecord[]   // 执行轨迹：每个节点 _execute 一条记录
+  readonly traceDir?: string        // 每节点 JSON 落盘的根目录；缺席=仅内存轨迹
   readonly input: unknown           // 本次运行的原始输入（payload）
   readonly config: Record<string, unknown> // 图级配置（YAML config + 运行覆盖）
   llm?: LLMProvider                 // 模型 seam；未挂 provider 时缺席
@@ -364,6 +390,7 @@ async def run_approval(data_file: str, company_index: int, output_dir: str) -> d
 |---|---|
 | `businessDir` | 业务配置根目录；缺省 `$GRAPH_AGENT_BUSINESS_DIR` → `<package>/business` |
 | `externalLogDir` | 外部日志目录：每次运行写一个日志文件（见 6.4），目录按需创建 |
+| `traceDir` | 每节点 JSON 落盘根目录：`<traceDir>/<runId>/<节点名>_<时间戳>/`（见 3.1），按需创建 |
 | `llm` | provider kind 字符串（`mock`/`deepseek`/`omlx`/`openai`/`auto`）**或**现成的 `LLMProvider` 实例 |
 | `model` / `baseUrl` / `apiKey` | 模型路由与 openai kind 的端点覆盖 |
 
@@ -388,12 +415,18 @@ kind 字符串在加载时即校验（写错立刻报错）；provider 实例在
 ### 6.4 返回形状（OrchestratorRunResult）
 
 ```ts
-interface OrchestratorRunResult extends GraphRunResult {   // ok / value / error / state / logs / runId
+interface OrchestratorRunResult extends GraphRunResult {   // ok / value / error / state / trace / logs / runId / traceDir?
   business: string          // 业务配置名
   orchestratorFile: string  // 图由哪个文件组装而来
   logFile?: string          // externalLogDir 启用时的本次日志文件路径
 }
 ```
+
+`trace` 是 `GraphNode._execute` 为每个节点记录的执行轨迹（`{ nodeType, nodeName, input, output, context }`，
+按完成顺序；`context` 是调用当时的共享黑板快照），用于观测与调试；`state` 仍是条件与
+下游读取的数据流黑板。启用 `traceDir` 时每条轨迹同时落盘为
+`<traceDir>/<runId>/<节点名>_<时间戳>/{input,output,context,meta}.json`（见 3.1），
+结果的 `traceDir` 字段即本次运行的落盘目录。
 
 **外部日志文件**：`<externalLogDir>/<business>-<runId>.log`，含头部（business/runId/
 orchestrator 路径/启动时间）、逐行 `[ISO 时间] 消息`、尾部 `# status: ok|failed`。

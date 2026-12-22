@@ -31,12 +31,14 @@
     "test:live": "RUN_LIVE=1 node --import tsx --test tests/live-omlx.test.ts",
     "cli": "node --import tsx src/cli.ts",
     "demo": "node --import tsx src/cli.ts run graphs/demo.yaml",
-    "example:approval": "node --import tsx examples/loan-approval/run-approval.ts"
+    "example:approval": "node --import tsx examples/loan-approval/run-approval.ts",
+    "example:audit": "node --import tsx examples/bank-audit/run-audit.ts"
   },
   "dependencies": {
     "@deepseek-ai/cordis": "4.2.1",
     "@deepseek-ai/dsh-tools": "0.3.0-rc.4",
     "@deepseek-ai/schemastery": "3.20.1",
+    "exceljs": "^4.4.0",
     "yaml": "^2.9.1"
   },
   "devDependencies": {

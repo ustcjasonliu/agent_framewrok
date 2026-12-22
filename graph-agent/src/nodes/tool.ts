@@ -1,9 +1,13 @@
 /**
- * The tool node base class. A tool is the leaf of every graph: a class with
- * a static model-facing schema and an `execute` that turns arguments into a
- * value. Drop a subclass into the fixed tools folder and the scanner makes
- * it addressable both from YAML (`type: tool, tool: <name>`) and from
- * ReactNode tool-calling (its `toolSchema` becomes the LLM declaration).
+ * The tool contract and its optional base class. A tool is the leaf of
+ * every graph: anything implementing `execute(input, ctx) → { ok, value |
+ * error }` is registerable — drop it into the fixed tools folder and the
+ * scanner makes it addressable both from YAML (`type: tool, tool: <name>`)
+ * and from ReactNode tool-calling (a static `toolSchema` becomes the LLM
+ * declaration). Extending {@link ToolNode} is optional sugar: it adds static
+ * args, {@link ToolNode.mergedArgs}, and pass/fail helpers. A plain class
+ * (constructed with `(config?, name?)`) or a stateless object literal with
+ * `execute` works just as well.
  *
  * @module graph-agent/nodes/tool
  */
@@ -22,10 +26,40 @@ export interface ToolSchemaDeclaration {
 }
 
 /**
- * Base class for user-written tool nodes.
+ * The minimal tool contract: one execute method. Anything implementing it —
+ * a ToolNode subclass, a plain class, or a stateless object — is registerable
+ * by the folder scanner.
+ */
+export interface ToolLike {
+  execute(input: unknown, ctx: GraphContext): Promise<NodeResult>
+}
+
+/**
+ * Merge static config with the runtime input: input wins on key collisions
+ * when it is an object; a scalar input is passed through as `input`. Free
+ * function form of {@link ToolNode.mergedArgs} for duck-typed tools.
+ * @param staticArgs - the YAML config / reference-row config block.
+ * @param input - the value flowing into the tool.
+ * @returns the merged argument object tools should read.
+ */
+export function mergeToolArgs(
+  staticArgs: Record<string, unknown>,
+  input: unknown,
+): Record<string, unknown> {
+  if (input !== null && typeof input === 'object' && !Array.isArray(input)) {
+    return { ...staticArgs, ...(input as Record<string, unknown>) }
+  }
+  return { ...staticArgs, input }
+}
+
+/**
+ * Optional base class for user-written tool nodes.
  *
- * Subclasses implement {@link ToolNode.execute}; `this.args` carries the
- * static config from the YAML row merged with the runtime input.
+ * The engine contract is {@link ToolLike.execute} alone — extending
+ * ToolNode is never required (the scanner duck-types any class or object
+ * with `execute`). This base adds convenience: `this.args` carries the
+ * static config from the YAML row, `mergedArgs` merges it with the runtime
+ * input, and `pass`/`fail` build result envelopes.
  */
 export abstract class ToolNode extends GraphNode {
   /** Registry name override; defaults to the kebab-case filename. */
@@ -52,10 +86,7 @@ export abstract class ToolNode extends GraphNode {
    * @returns the merged argument object tools should read.
    */
   protected mergedArgs(input: unknown): Record<string, unknown> {
-    if (input !== null && typeof input === 'object' && !Array.isArray(input)) {
-      return { ...this.args, ...(input as Record<string, unknown>) }
-    }
-    return { ...this.args, input }
+    return mergeToolArgs(this.args, input)
   }
 
   /**

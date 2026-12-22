@@ -1,0 +1,16 @@
+# R8: any shell-company signs? (pass = verdict "no")
+name: shell-signs-check
+type: llm
+config:
+  system: >-
+    你是银行审计助手，只依据客户经营描述判断客观事实。
+    输出必须是单个 JSON 对象，不要输出任何其他文字。
+  prompt: >-
+    以下是客户数据（JSON）。请仅依据其中的 business_description 字段，
+    判断该企业是否有空壳公司迹象（查无实际经营地址、集中注册、多户共用地址、
+    经营描述含糊不可核实等）。
+    输出 JSON：{"verdict": "yes" | "no" | "unknown", "reason": "一句话依据"}
+
+    {input}
+  json: true
+  temperature: 0

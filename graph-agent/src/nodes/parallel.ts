@@ -104,7 +104,7 @@ export class ParallelNode extends GraphNode {
 /** Contain a child throw into a failed result (abort propagates). */
 async function runContained(child: GraphNode, input: unknown, ctx: GraphContext): Promise<NodeResult> {
   try {
-    return await child.execute(input, ctx)
+    return await child._execute(input, ctx)
   } catch (error) {
     if ((error as { code?: string }).code === 'ABORTED') throw error
     const message = error instanceof Error ? error.message : String(error)

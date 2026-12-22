@@ -1,0 +1,14 @@
+# Bounded fan-out over the five LLM judgment nodes. Every child receives
+# the same input (the code-check envelope carrying the customer record);
+# maxConcurrency protects the model endpoint from five parallel calls.
+name: llm-evidence
+type: parallel
+config:
+  maxConcurrency: 3
+  failFast: true
+children:
+  - office-fixed-check
+  - operation-continuous-check
+  - shell-signs-check
+  - compliance-risk-check
+  - reputation-check

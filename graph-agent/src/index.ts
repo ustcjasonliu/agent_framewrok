@@ -47,18 +47,45 @@ export {
 export { evaluateCondition, resolvePath, type ConditionScope, type ConditionResult } from './core/expr.ts'
 export {
   createGraphContext,
+  snapshotResult,
+  snapshotState,
+  snapshotValue,
   summarizeResult,
   throwIfAborted,
   type GraphContext,
   type GraphContextOptions,
+  type NodeExecutionRecord,
   type NodeResult,
   type StateRecord,
 } from './core/types.ts'
+export {
+  NODE_TRACE_FILES,
+  RUN_TRACE_FILE,
+  appendTraceJsonl,
+  formatTimestamp,
+  nodeTraceFolder,
+  sanitizeFolderName,
+  writeNodeTrace,
+  type NodeTraceMeta,
+  type TraceJsonlLine,
+} from './core/trace-writer.ts'
+export { formatTraceSummary, type TraceSummaryOptions } from './core/trace-summary.ts'
 
-export { registerBuiltinNodes, SequenceNode, ParallelNode, SwitchNode, ReactNode, ToolNode } from './nodes/index.ts'
+export {
+  registerBuiltinNodes,
+  SequenceNode,
+  ParallelNode,
+  SwitchNode,
+  ReactNode,
+  LLMNode,
+  ToolNode,
+  mergeToolArgs,
+  parseJsonObject,
+} from './nodes/index.ts'
 export { DEFAULT_MAX_CONCURRENCY } from './nodes/parallel.ts'
 export { DEFAULT_MAX_STEPS } from './nodes/react.ts'
-export type { ToolSchemaDeclaration } from './nodes/tool.ts'
+export type { LLMConfig, LLMResultValue } from './nodes/index.ts'
+export type { ToolLike, ToolSchemaDeclaration } from './nodes/tool.ts'
 
 export {
   createLLMProvider,

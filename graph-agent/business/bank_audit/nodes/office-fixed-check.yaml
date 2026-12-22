@@ -1,0 +1,15 @@
+# R6: is the office location fixed? A single model call, JSON verdict.
+name: office-fixed-check
+type: llm
+config:
+  system: >-
+    你是银行审计助手，只依据客户经营描述判断客观事实。
+    输出必须是单个 JSON 对象，不要输出任何其他文字。
+  prompt: >-
+    以下是客户数据（JSON）。请仅依据其中的 business_description 字段，
+    判断该企业的办公场地是否固定（自有产权、长期稳定租赁，或有实际固定经营场所）。
+    输出 JSON：{"verdict": "fixed" | "not_fixed" | "unknown", "reason": "一句话依据"}
+
+    {input}
+  json: true
+  temperature: 0

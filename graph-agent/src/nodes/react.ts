@@ -14,6 +14,7 @@ import { GraphNode } from '../core/node.ts'
 import type { NodeBuildOptions } from '../core/registry.ts'
 import { throwIfAborted, type GraphContext, type NodeResult } from '../core/types.ts'
 import type { LLMMessage, LLMToolCall, LLMToolSpec } from '../llm/provider.ts'
+import { traceLlmCall } from '../core/trace-writer.ts'
 
 /** Default step budget when config omits `maxSteps`. */
 export const DEFAULT_MAX_STEPS = 8
@@ -25,8 +26,10 @@ export interface ReactConfig {
   model?: string
   /** Maximum model round-trips before the node fails. */
   maxSteps: number
-  /** Restrict offered tools to these names; empty/absent offers all scanned tools. */
+  /** Restrict offered tools to these names; an explicit empty array offers none. */
   tools: string[]
+  /** True when `config.tools` was absent — the default of offering every scanned tool. */
+  offerAllTools: boolean
   temperature?: number
   maxTokens?: number
 }
@@ -60,6 +63,9 @@ export class ReactNode extends GraphNode {
       ...(typeof config.model === 'string' ? { model: config.model } : {}),
       maxSteps,
       tools: Array.isArray(rawTools) ? rawTools.filter((t): t is string => typeof t === 'string') : [],
+      // Absent `tools:` offers every scanned tool; an explicit `tools: []`
+      // offers none — the writing-only leaf (audit report) uses the latter.
+      offerAllTools: !Array.isArray(rawTools),
       ...(typeof config.temperature === 'number' ? { temperature: config.temperature } : {}),
       ...(typeof config.maxTokens === 'number' ? { maxTokens: config.maxTokens } : {}),
     }
@@ -90,11 +96,15 @@ export class ReactNode extends GraphNode {
       ctx.log(`react/${this.nodeName} step ${step}/${this.config.maxSteps}`)
       let response
       try {
-        response = await llm.complete(messages, offered.length > 0 ? offered : undefined, {
+        response = await traceLlmCall(ctx, {
+          nodeType: this.nodeType, nodeName: this.nodeName, kind: 'react', callIndex: step,
+          provider: llm, messages, tools: offered.length > 0 ? offered : undefined,
+          options: {
           ...(this.config.model ? { model: this.config.model } : {}),
           ...(this.config.temperature !== undefined ? { temperature: this.config.temperature } : {}),
           ...(this.config.maxTokens !== undefined ? { maxTokens: this.config.maxTokens } : {}),
           signal: ctx.signal,
+          },
         })
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error)
@@ -139,7 +149,7 @@ export class ReactNode extends GraphNode {
    */
   private offeredTools(ctx: GraphContext): LLMToolSpec[] {
     const all = ctx.tools?.toolSchemas() ?? []
-    if (this.config.tools.length === 0) return all
+    if (this.config.offerAllTools) return all
     const allowed = new Set(this.config.tools)
     return all.filter((tool) => allowed.has(tool.name))
   }
@@ -171,7 +181,7 @@ export class ReactNode extends GraphNode {
     }
     try {
       const instance = entry.factory({ config: args, children: [], branches: [], name: call.name })
-      const result = await instance.execute(args, ctx)
+      const result = await instance._execute(args, ctx)
       if (!result.ok) {
         return { ok: false, error: result.error ?? 'tool failed' }
       }

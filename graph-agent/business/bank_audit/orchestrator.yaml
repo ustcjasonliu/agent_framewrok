@@ -1,0 +1,22 @@
+# Business config for the bank customer-audit agent.
+#
+# Customer data lives in Excel (examples/bank-audit/sample-customers.xlsx):
+# establishment year, registered capital, tax rating, headcount, litigation
+# count, and a free-text business description.
+#
+# 10 audit rules:
+#   R1-R5  deterministic code rules over the Excel columns (tool: code-check)
+#   R6-R10 model judgments over the description text (five `llm` nodes,
+#          one bounded single-call judgment each, fanned out by `evidence`)
+# A tool aggregates the verdicts, a switch routes by the overall verdict,
+# and a react node writes the audit report.
+#
+# Layout: YAML orchestrates; ToolNode leaves are code referenced by name.
+name: bank_audit
+toolsDir:
+  - ./tools            # load-customer / code-check / rule-verdict / write-report
+nodesDir: ./nodes
+entry: audit-pipeline
+llm: auto
+config:
+  output_prefix: audit

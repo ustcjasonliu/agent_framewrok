@@ -176,7 +176,7 @@ export type RefRow = string | { ref: string; name?: string; config?: Record<stri
 const COMPOSITE_TYPES = new Set(['sequence', 'parallel', 'switch'])
 
 /** Built-in types registered by the engine — never valid tool-leaf references. */
-const BUILTIN_TYPES = new Set(['sequence', 'parallel', 'switch', 'react'])
+const BUILTIN_TYPES = new Set(['sequence', 'parallel', 'switch', 'react', 'llm'])
 
 /**
  * Resolve one reference row: node definitions first, then scanned tool
@@ -502,6 +502,12 @@ export interface OrchestratorOptions {
   businessDir?: string
   /** External folder for per-run log files; created on demand when a run starts. */
   externalLogDir?: string
+  /**
+   * Root folder for per-node JSON trace dumps: every node invocation lands in
+   * `<traceDir>/<runId>/<nodeName>_<timestamp>/` (input / output / context /
+   * meta). Created on demand; write failures are contained into the run logs.
+   */
+  traceDir?: string
   /** LLM provider: a kind string (mock | deepseek | omlx | openai | auto) or a ready instance. */
   llm?: string | LLMProvider
   /** Default model route override. */
@@ -560,6 +566,7 @@ export class Orchestrator {
   /** One scan report per configured tools folder. */
   readonly scanReports: ScanReport[]
   private readonly externalLogDir?: string
+  private readonly traceDir?: string
   private readonly providerInstance?: LLMProvider
   private readonly providerKind?: string
   private readonly model?: string
@@ -575,6 +582,7 @@ export class Orchestrator {
     this.defs = loaded.defs
     this.scanReports = loaded.scanReports
     this.externalLogDir = options.externalLogDir ? resolve(options.externalLogDir) : undefined
+    this.traceDir = options.traceDir ? resolve(options.traceDir) : undefined
     if (typeof options.llm === 'object' && options.llm !== null) {
       this.providerInstance = options.llm
     } else if (typeof options.llm === 'string') {
@@ -695,6 +703,7 @@ export class Orchestrator {
       runId,
       ...(runOptions.signal ? { signal: runOptions.signal } : {}),
       ...(runOptions.config ? { config: runOptions.config } : {}),
+      ...(this.traceDir !== undefined ? { traceDir: this.traceDir } : {}),
       log: sink,
     })
     append(`# finished: ${new Date().toISOString()}\n`)

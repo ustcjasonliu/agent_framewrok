@@ -1,0 +1,15 @@
+# R10: good credit / reputation mentioned? (pass = verdict "yes")
+name: reputation-check
+type: llm
+config:
+  system: >-
+    你是银行审计助手，只依据客户经营描述判断客观事实。
+    输出必须是单个 JSON 对象，不要输出任何其他文字。
+  prompt: >-
+    以下是客户数据（JSON）。请仅依据其中的 business_description 字段，
+    判断描述中是否提及良好的信用、口碑或稳定合作关系（正面表述才算）。
+    输出 JSON：{"verdict": "yes" | "no" | "unknown", "reason": "一句话依据"}
+
+    {input}
+  json: true
+  temperature: 0

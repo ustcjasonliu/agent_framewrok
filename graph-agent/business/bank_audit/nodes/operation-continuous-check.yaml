@@ -1,0 +1,15 @@
+# R7: is the business continuously operating and stable?
+name: operation-continuous-check
+type: llm
+config:
+  system: >-
+    你是银行审计助手，只依据客户经营描述判断客观事实。
+    输出必须是单个 JSON 对象，不要输出任何其他文字。
+  prompt: >-
+    以下是客户数据（JSON）。请仅依据其中的 business_description 字段，
+    判断该企业的经营是否持续稳定（业务延续、营收或产能有正向描述）。
+    输出 JSON：{"verdict": "yes" | "no" | "unknown", "reason": "一句话依据"}
+
+    {input}
+  json: true
+  temperature: 0

@@ -1,0 +1,15 @@
+# R9: any compliance / penalty risk mentioned? (pass = verdict "no")
+name: compliance-risk-check
+type: llm
+config:
+  system: >-
+    你是银行审计助手，只依据客户经营描述判断客观事实。
+    输出必须是单个 JSON 对象，不要输出任何其他文字。
+  prompt: >-
+    以下是客户数据（JSON）。请仅依据其中的 business_description 字段，
+    判断描述中是否提及行政处罚、监管风险或合规问题（已整改的处罚也算提及）。
+    输出 JSON：{"verdict": "yes" | "no" | "unknown", "reason": "一句话依据"}
+
+    {input}
+  json: true
+  temperature: 0

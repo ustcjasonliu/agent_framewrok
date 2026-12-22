@@ -1,0 +1,14 @@
+# Entry node: the deterministic spine of one customer audit.
+# Tool leaves (load-customer, code-check, rule-verdict, write-report) are
+# referenced directly by name — no YAML wrapper. Orchestration nodes
+# (llm-evidence, report-gate) and model leaves (report-brief/full) live as
+# definitions under nodes/.
+name: audit-pipeline
+type: sequence
+children:
+  - load-customer
+  - code-check
+  - llm-evidence
+  - rule-verdict
+  - report-gate
+  - write-report

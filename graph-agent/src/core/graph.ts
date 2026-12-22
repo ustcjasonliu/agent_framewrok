@@ -8,8 +8,15 @@
  */
 
 import { randomUUID } from 'node:crypto'
+import { join } from 'node:path'
 import type { GraphNode } from './node.ts'
-import { createGraphContext, summarizeResult, type GraphContext, type NodeResult } from './types.ts'
+import {
+  createGraphContext,
+  summarizeResult,
+  type GraphContext,
+  type NodeExecutionRecord,
+  type NodeResult,
+} from './types.ts'
 import type { LLMProvider } from '../llm/provider.ts'
 import type { NodeRegistry } from './registry.ts'
 
@@ -27,9 +34,21 @@ export interface GraphMeta {
 export interface GraphRunResult extends NodeResult {
   /** Final `ctx.state`: every node's recorded `{ ok, value, error }`. */
   state: Record<string, unknown>
+  /**
+   * Execution trace: one {@link NodeExecutionRecord} per node invocation
+   * (context, input, output), in completion order — the observability channel
+   * {@link GraphNode._execute} fills. Distinct from `state`, which is the
+   * data-flow blackboard conditions and downstream nodes read.
+   */
+  trace: NodeExecutionRecord[]
   /** Log lines captured during the run. */
   logs: string[]
   runId: string
+  /**
+   * The per-run trace folder (`<traceDir option>/<runId>`) when the run was
+   * started with `traceDir`; each node's JSON dump lives one level below it.
+   */
+  traceDir?: string
 }
 
 /** Options accepted by {@link Graph.run}. */
@@ -43,6 +62,13 @@ export interface GraphRunOptions {
   log?: (message: string) => void
   /** Caller-supplied run id (correlates external logs); defaults to a fresh UUID. */
   runId?: string
+  /**
+   * Root folder for the per-node JSON trace dumps. Each invocation lands in
+   * `<traceDir>/<runId>/<nodeName>_<timestamp>/` as `input.json`,
+   * `output.json`, `context.json`, and `meta.json`; the runId level keeps
+   * repeated runs of the same graph apart. Absent: in-memory trace only.
+   */
+  traceDir?: string
 }
 
 /**
@@ -72,6 +98,9 @@ export class Graph {
   async run(input: unknown, options: GraphRunOptions = {}): Promise<GraphRunResult> {
     const runId = options.runId ?? randomUUID()
     const logs: string[] = []
+    // Per-run trace folder: node dumps land under <traceDir>/<runId>/ so
+    // repeated runs of the same graph never interleave.
+    const traceDir = options.traceDir !== undefined ? join(options.traceDir, runId) : undefined
     const ctx: GraphContext = createGraphContext({
       runId,
       signal: options.signal,
@@ -79,17 +108,27 @@ export class Graph {
       config: { ...(this.meta.config ?? {}), ...(options.config ?? {}) },
       llm: options.llm,
       tools: options.tools,
+      ...(traceDir !== undefined ? { traceDir } : {}),
       log:
         options.log ??
         ((message: string) => {
           logs.push(message)
         }),
     })
-    const result = await this.root.execute(input, ctx)
+    // The root runs through _execute so its own context/input/output land in
+    // the trace; composite children are recorded by their parents' _execute.
+    const result = await this.root._execute(input, ctx)
     // Composite nodes record their children; the runner records the root so
     // every node in the tree — including a bare switch/react root — lands in
     // the state blackboard under its own name.
     ctx.state[this.root.nodeName] = summarizeResult(result)
-    return { ...result, state: ctx.state, logs, runId }
+    return {
+      ...result,
+      state: ctx.state,
+      logs,
+      trace: ctx.trace ?? [],
+      runId,
+      ...(traceDir !== undefined ? { traceDir } : {}),
+    }
   }
 }

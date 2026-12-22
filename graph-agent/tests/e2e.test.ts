@@ -8,7 +8,9 @@
 
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { resolve } from 'node:path'
+import { mkdtemp, readFile, readdir } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
 import { assembleFromFile, GraphAssembler, parseGraphSpec } from '../src/core/assembler.ts'
 import { NodeRegistry } from '../src/core/registry.ts'
 import { scanToolFolder } from '../src/core/scanner.ts'
@@ -85,4 +87,100 @@ root:
   assert.equal(gate.value.usedDefault, true)
   assert.equal((result.state['closed'] as { value: string }).value, 'closed')
   assert.equal(result.state['open'], undefined)
+})
+
+test('graph.run exposes a per-node execution trace in completion order', async () => {
+  const registry = new NodeRegistry()
+  registerBuiltinNodes(registry)
+  await scanToolFolder(resolve('tools'), registry)
+
+  const spec = parseGraphSpec(`
+name: traced
+root:
+  type: sequence
+  name: pipeline
+  children:
+    - type: tool
+      tool: echo
+      name: first
+      config: { text: hello }
+    - type: tool
+      tool: echo
+      name: second
+      config: { text: world }
+`)
+  const graph = new GraphAssembler(registry).assemble(spec)
+  const result = await graph.run('task', { tools: registry })
+  assert.equal(result.ok, true, `run failed: ${result.error}`)
+
+  // _execute records after execute resolves, so children land before their
+  // parent: completion order, not tree order.
+  assert.deepEqual(result.trace.map((r) => r.nodeName), ['first', 'second', 'pipeline'])
+
+  // Each record carries the node's context (type + name), input, and output.
+  const [first, second, pipeline] = result.trace
+  assert.equal(first?.nodeType, 'tool')
+  assert.equal(first?.input, 'task') // the sequence threads its input into child one
+  assert.deepEqual(first?.output, { ok: true, value: 'hello' })
+  // Threading is visible in the trace: child two's input is child one's output.
+  assert.equal(second?.input, 'hello')
+  assert.deepEqual(second?.output, { ok: true, value: 'world' })
+  assert.equal(pipeline?.nodeType, 'sequence')
+  assert.equal(pipeline?.input, 'task')
+  assert.equal(pipeline?.output.ok, true)
+})
+
+test('graph.run: traceDir dumps every node as <runId>/<nodeName>_<timestamp> JSON folders', async () => {
+  const registry = new NodeRegistry()
+  registerBuiltinNodes(registry)
+  await scanToolFolder(resolve('tools'), registry)
+
+  const spec = parseGraphSpec(`
+name: dumped
+root:
+  type: sequence
+  name: pipeline
+  children:
+    - type: tool
+      tool: echo
+      name: first
+      config: { text: hello }
+    - type: tool
+      tool: echo
+      name: second
+      config: { text: world }
+`)
+  const graph = new GraphAssembler(registry).assemble(spec)
+  const root = await mkdtemp(join(tmpdir(), 'graph-agent-e2e-trace-'))
+  const result = await graph.run('task', { tools: registry, traceDir: root })
+  assert.equal(result.ok, true, `run failed: ${result.error}`)
+
+  // One per-run folder, keyed by runId, holding one folder per invocation.
+  assert.equal(result.traceDir, join(root, result.runId))
+  const folders = (await readdir(result.traceDir as string, { withFileTypes: true }))
+    .filter((d) => d.isDirectory()).map((d) => d.name).sort()
+  assert.equal(folders.length, 3)
+  for (const folder of folders) {
+    assert.match(folder, /^(first|second|pipeline)_\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z$/)
+  }
+
+  const readJson = async (folder: string, file: string): Promise<unknown> =>
+    JSON.parse(await readFile(join(result.traceDir as string, folder, file), 'utf8')) as unknown
+  const firstFolder = folders.find((f) => f.startsWith('first_')) as string
+  const secondFolder = folders.find((f) => f.startsWith('second_')) as string
+  const pipelineFolder = folders.find((f) => f.startsWith('pipeline_')) as string
+
+  // Input threading and outputs are visible file by file…
+  assert.equal(await readJson(firstFolder, 'input.json'), 'task')
+  assert.deepEqual(await readJson(firstFolder, 'output.json'), { ok: true, value: 'hello' })
+  assert.equal(await readJson(secondFolder, 'input.json'), 'hello')
+  assert.deepEqual(await readJson(secondFolder, 'output.json'), { ok: true, value: 'world' })
+
+  // …and each node's context.json is the shared tree as it looked at that
+  // moment: the root starts empty, `second` sees `first`'s blackboard entry.
+  assert.deepEqual(await readJson(pipelineFolder, 'context.json'), {})
+  assert.deepEqual(await readJson(firstFolder, 'context.json'), {})
+  assert.deepEqual(await readJson(secondFolder, 'context.json'), {
+    first: { ok: true, value: 'hello' },
+  })
 })

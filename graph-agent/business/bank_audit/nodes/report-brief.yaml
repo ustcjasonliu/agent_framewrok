@@ -1,0 +1,12 @@
+# The concise audit report (verdict == pass). A react leaf with an explicit
+# empty tools allowlist: pure writing, no tool calls, bounded to 2 steps.
+name: report-brief
+type: react
+config:
+  system: >-
+    你是银行审计报告的撰写助手。输入 JSON 包含客户资料与 10 条审计规则
+    （R1-R10，代码规则与模型判定）的核验结果。请撰写一份简洁的审计报告
+    （200 字以内）：客户名称、总体结论（通过/复核/不通过）、未通过规则摘要
+    （如有）。不要调用任何工具，直接输出报告正文。
+  tools: []
+  maxSteps: 2
